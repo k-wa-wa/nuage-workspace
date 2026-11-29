@@ -220,14 +220,14 @@ flowchart LR
 
 - **モジュール**: `nuage-cluster/nix/modules/spire-agent.nix` を新設し、`nuage-cluster/nix/hosts/atelier/configuration.nix` から import する。
 - **パッケージ**: nixpkgs の `pkgs.spire-agent`（`pkgs.spire` 系統）を使用する。
-- **Server 接続先と信頼バンドル**: `server_address = "spire.wpcapp.net"`, `server_port = "443"`, `trust_domain = "nuage"` とし、`insecure_bootstrap` は使わず git 管理下のルート証明書を `trust_bundle_path` に指定する（ファイルパスおよび NixOS モジュールオプションの細部は `nuage-cluster` の実装に従う）。
+- **Server 接続先と信頼バンドル**: `server_address = "spire.wpcapp.net"`, `server_port = "443"`, `trust_domain = "nuage"` とし、`insecure_bootstrap` は使わず git 管理下のルート証明書を `trust_bundle_path` に指定する。ルート証明書は `nuage-cluster/nix/modules/spire-upstream-ca.crt`（`manifests/apps/spire/base/upstream-ca.crt` と同じもの）を `/etc/spire/upstream-ca.crt` に置き、`nix/modules/spire-agent.nix` が `trust_bundle_format = "pem"`・`rebootstrap_mode = "always"` とあわせて設定する。
 - **NodeAttestor (`sshpop`)**:
   - `host_key_path = "/var/lib/nix-provisioning/ssh_host_ed25519_key"`（既存の cloud-init 配置鍵。VM 再作成時も `host-keys.yaml` から復元される）。
   - `host_cert_path = "/etc/spire/atelier-cert.pub"`（git 管理下の `.ssh/certs/atelier-cert.pub` を NixOS 設定で配置）。
   - `/var/lib/nix-provisioning/ssh_host_ed25519_key` は `root:root` (`0600`) であるため、`spire-agent.service` は `root` または systemd `LoadCredential` 経由で鍵を読み込む（`systemd` workload attestor のため D-Bus・`/proc` 参照権限も確保する）。
 - **WorkloadAttestor**:
   - `WorkloadAttestor "unix" {}` および `WorkloadAttestor "systemd" {}` を有効にする。
-  - `spiffe-helper` サービス（`monitoring-bot-token.service` および必要時の preview 用インスタンス）は専用の非特権 OS ユーザー **`monitoring-bot-token`**（`spire-agent` グループ所属）で実行する。これによりどのインスタンスが Workload API ソケットへ接続しても `unix:user:monitoring-bot-token` セレクタが付与される。
+  - `spiffe-helper` サービス（`spiffe-helper-monitoring-bot-token.service` の 1 ユニット。preview 用の JWT も同じユニットが別ファイルに書く）は専用の非特権 OS ユーザー **`monitoring-bot-token`**（`spire-agent` グループ所属）で実行する。これによりどのインスタンスが Workload API ソケットへ接続しても `unix:user:monitoring-bot-token` セレクタが付与される。
   - 一方、bot 本体を動かす `nixos` ユーザー（`nuage-cluster/nix/hosts/atelier/configuration.nix` の `programs.autopilot5.user = "nixos"`）は `spire-agent` グループへ入れない。
 - **Workload API ソケットパス**: `/run/spire/sockets/agent.sock`（`0660`、グループ `spire-agent` で保護し、`spiffe-helper` 以外の一般ユーザーから直接接続できないようにする）。
 - **ブートストラップ方式の選定と Server 再起動への追従**:
@@ -290,11 +290,11 @@ AI エージェントは SOPS 操作禁止ルールに従い、CA 秘密鍵の�
 
 | 種別 | 変更の有無 | 役割 | 置き場所（Git / SOPS / 稼働環境） | 誰が持つか（署名・参照・保持主体） |
 | :--- | :--- | :--- | :--- | :--- |
-| **① SPIRE ルート CA 鍵ペア** | 新規（SPIRE の信頼の基点） | `spire-server` が起動時に生成する中間 CA へ署名するルート認証局（秘密鍵）と、その署名を検証するルート証明書（公開情報） | 秘密鍵: `nuage-cluster` の `manifests/` 配下の SOPS ファイル（`*admin_key`・`*master_key`・`*argocd_key` が復号可）→ Argo CD（KSOPS 等）が k8s Secret として展開し、`spire-server` の `UpstreamAuthority "disk"` にマウント<br/>ルート証明書: git 管理 → `spire-server` および `atelier` の `trust_bundle_path` に配置（細部は `nuage-cluster` の実装に従う） | 秘密鍵は `spire-server` のみが保持し、中間 CA 署名に使う（Secret を読める RBAC は最小限に絞る）。ルート証明書は `atelier` の `spire-agent` 等が参照し、Server 証明書（中間 CA）の検証に使う。 |
+| **① SPIRE ルート CA 鍵ペア** | 新規（SPIRE の信頼の基点） | `spire-server` が起動時に生成する中間 CA へ署名するルート認証局（秘密鍵）と、その署名を検証するルート証明書（公開情報） | 秘密鍵: `nuage-cluster` の `manifests/` 配下の SOPS ファイル（`*admin_key`・`*master_key`・`*argocd_key` が復号可）→ Argo CD の argocd-vault-plugin（`manifests/apps/spire/overlays/prod/secret.yaml` の `<path:secrets.yaml#...>`）が k8s Secret として展開し、`spire-server` の `UpstreamAuthority "disk"` にマウント<br/>ルート証明書: git 管理 → `spire-server` および `atelier` の `trust_bundle_path` に配置（`nix/modules/spire-upstream-ca.crt`、atelier では `/etc/spire/upstream-ca.crt`） | 秘密鍵は `spire-server` のみが保持し、中間 CA 署名に使う（Secret を読める RBAC は最小限に絞る）。ルート証明書は `atelier` の `spire-agent` 等が参照し、Server 証明書（中間 CA）の検証に使う。 |
 | **② SSH CA 鍵ペア** | 新規（`sshpop` 親玉） | ホスト証明書へ署名する認証局（秘密鍵）と、その署名を検証する公開鍵（公開鍵） | 秘密鍵: `terraform/pve/hosts-secrets/ssh-ca.yaml`（SOPS、`*admin_key` と `*master_key` のみ復号可）<br/>公開鍵: `.ssh/ssh-ca.pub`、`manifests/apps/spire/base/ssh-ca.pub`（git 管理）→ ConfigMap `spire-ssh-ca` 経由で `spire-server` の `/etc/spire/ssh/ssh-ca.pub` にマウント | 秘密鍵は人間がホスト証明書へ署名するときだけ一時復号して使う（k8s や `atelier` には置かない）。公開鍵は `spire-server` が参照し、ホスト証明書の検証に使う。 |
 | **③ `atelier` 既存ホスト鍵ペア** | 不変 | `sshd`・`sops-nix`（Age 鍵兼用）および `sshpop` チャレンジ署名用の本体鍵ペア | 秘密鍵: `terraform/pve/hosts-secrets/host-keys.yaml`（SOPS）→ Terraform cloud-config が `/var/lib/nix-provisioning/ssh_host_ed25519_key`（`0600 root:root`）に配置<br/>公開鍵: `.ssh/known_hosts`（git 管理） | 秘密鍵は `sshd`・`sops-nix` が利用するほか、`spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）経由で読み、チャレンジ署名に使う。公開鍵は SSH 接続先検証および `--sign-only` 時の署名対象入力として読む。 |
 | **④ `atelier` ホスト証明書 `atelier-cert.pub`** | 新規発行（② の秘密鍵で ③ の公開鍵に署名） | SSH CA が `atelier` の既存公開鍵を保証する公開証明書 | `.ssh/certs/atelier-cert.pub` および `nix/hosts/atelier/atelier-cert.pub`（平文で git 管理）→ NixOS 設定で `atelier` の `/etc/spire/atelier-cert.pub` に配置 | `spire-agent` が保持し、`sshpop` 開始時に `spire-server` へ提示する（公開情報だが、`spire-server` にとっては CA の保証付き名札となる）。 |
-| **⑤ JWT-SVID** | 5 分寿命（自動更新） | `atelier` bot が `monitoring-pwa-backend` へ提示する短寿命の認証トークン | `atelier` の `/run/monitoring-bot-token/monitoring-pwa.jwt`（メモリ上の tmpfs `/run`、権限 `0640`、所有者 `monitoring-bot-token:monitoring-bot-token`） | `spire-server` が発行し、`spiffe-helper`（`spiffe-helper-monitoring-bot-token` サービス、`monitoring-bot-token` ユーザー）が Workload API 経由で取得・アトミック書き出しする。`bot`（`nixos` ユーザー、`monitoring-bot-token` グループ所属）が呼び出しごとに読んで送信し、`monitoring-pwa-backend` が検証する。 |
+| **⑤ JWT-SVID** | 5 分寿命（自動更新） | `atelier` bot が `monitoring-pwa-backend` へ提示する短寿命の認証トークン | `atelier` の `/run/monitoring-bot-token/monitoring-pwa.jwt`（メモリ上の tmpfs `/run`、権限 `0640`、所有者 `monitoring-bot-token:monitoring-bot-token`） | `spire-server` が発行し、`spiffe-helper`（`spiffe-helper-monitoring-bot-token` サービス、`monitoring-bot-token` ユーザー）が Workload API 経由で取得・アトミック書き出しする。`bot`（`nixos` ユーザー。グループではなく POSIX ACL で読み取りを許す）が呼び出しごとに読んで送信し、`monitoring-pwa-backend` が検証する。 |
 
 ##### 統合シーケンス図（事前準備 → `sshpop` 二重検証 → JWT-SVID 発行・API 検証）
 
@@ -310,7 +310,7 @@ sequenceDiagram
 
     Note over Human,PWA: フェーズ 1: 事前準備（ルート CA・SSH CA 生成・既存鍵への署名・配布）
     Human->>Git: SPIRE ルート CA 生成<br/>（秘密鍵は SOPS、ルート証明書は git）
-    Git-->>Server: Argo CD (KSOPS) 経由で<br/>ルート CA 秘密鍵・証明書をマウント
+    Git-->>Server: Argo CD (argocd-vault-plugin) 経由で<br/>ルート CA 秘密鍵・証明書をマウント
     Git-->>Agent: NixOS 反映でルート証明書を<br/>trust_bundle_path に配置
     Human->>Git: SSH CA 鍵生成（秘密鍵は SOPS）と<br/>SSH CA 公開鍵を配置
     Git-->>Server: Argo CD 経由で<br/>SSH CA 公開鍵をマウント
@@ -361,7 +361,7 @@ sequenceDiagram
 
 | 対象環境 | 成果物・利用パッケージ | 配置・権限・役割 |
 | :--- | :--- | :--- |
-| atelier（NixOS） | `spiffe-helper` **v0.12.4 以上**（nixpkgs の `pkgs.spiffe-helper` が `0.11.0` 等の 0.12 未満であれば、`buildGoModule` やバージョン上書きで `0.12.4` へ固定する）と NixOS モジュール（例: `nuage-cluster/nix/modules/spiffe-jwt-helper.nix`） | 専用の非特権 OS ユーザー `monitoring-bot-token` で systemd サービス（`monitoring-bot-token.service` 等）を実行する。JWT ファイルは `0640` で書き出し、bot 実行ユーザー（`nuage-cluster/nix/hosts/atelier/configuration.nix` の `programs.autopilot5.user = "nixos"`）だけが読めるグループ権限で保護する。 |
+| atelier（NixOS） | `spiffe-helper` **v0.12.4 以上**（nixpkgs の `pkgs.spiffe-helper` が `0.11.0` 等の 0.12 未満であれば、`buildGoModule` やバージョン上書きで `0.12.4` へ固定する）と NixOS モジュール（`nuage-cluster/nix/modules/spiffe-helper.nix`。パッケージは `nix/pkgs/spiffe-helper`） | 専用の非特権 OS ユーザー `monitoring-bot-token` で systemd サービス（`spiffe-helper-monitoring-bot-token.service`）を実行する。JWT ファイルは `0640` で書き出し、bot 実行ユーザー（`nuage-cluster/nix/hosts/atelier/configuration.nix` の `programs.autopilot5.user = "nixos"`）だけに、モジュールの `readerUsers` で POSIX ACL の読み取りを許す。 |
 | preview `echo-bot`（k8s Pod） | 公式コンテナイメージ `ghcr.io/spiffe/spiffe-helper:0.12.4`（タグ固定） | `echo-bot` Pod のサイドカーコンテナとして動かし、共有の `emptyDir`（`medium: Memory`）へ JWT ファイルを書き出す。`echo-bot` コンテナはその共有ボリュームを `readOnly: true` でマウントして読む。 |
 
 #### 4.3. `spiffe-helper` の設定項目と両環境での値
@@ -381,8 +381,9 @@ sequenceDiagram
 
 - **atelier での運用ルール（本番常時 + preview オプション）**:
   - 本番用 `aud`（`monitoring-pwa`）のファイル（`/run/monitoring-bot-token/monitoring-pwa.jwt`）は**常に生成**する。
-  - preview 検証用のファイル（`/run/monitoring-bot-token/monitoring-pwa-preview.jwt`、`aud=monitoring-pwa.nuage-monitoring-stack-pr-<N>`）は、`nuage-cluster/nix/hosts/atelier/configuration.nix` のオプション（例: `previewPrNumber = <N>;`）を設定したときだけ追加で書き出す（本番用設定とは別ブロックまたは別ユニットとして扱い、本番用ファイルを上書きしない）。
-  - 出力先 `/run/monitoring-bot-token`（`0750`）および JWT ファイル（`0640`）の所有者は `monitoring-bot-token`、グループは `nixos` のみが所属する専用グループ（または同等の限定グループ）とし、`nixos` ユーザー以外のローカルユーザーから読み取れないようにする。
+  - preview 検証用のファイル（`/run/monitoring-bot-token/monitoring-pwa-preview.jwt`、`aud=monitoring-pwa.nuage-monitoring-stack-pr-<N>`）は、`nuage-cluster/nix/hosts/atelier/spire.nix` のオプション `nuage.atelier.spire.previewPrNumber = <N>;` を設定したときだけ、同じユニットの別の `jwt_svids` 項目として追加で書き出す（本番用ファイルは上書きしない）。
+  - 出力先 `/run/monitoring-bot-token`（`0750`）および JWT ファイル（`0640`）の所有者・グループは `monitoring-bot-token` とし、`nixos` には POSIX ACL で読み取りを許す（`readerUsers = [ "nixos" ]`。tmpfiles の `a+` でディレクトリに `u:nixos:--x` と既定 ACL `d:u:nixos:r--`・`d:m::r--` を付け、rename で置き換わる新しいファイルにも引き継がせる）。`nixos` 以外のローカルユーザーからは読めない。
+  - グループではなく ACL にするのは、長く動いている `nixos` のユーザーマネージャ（`systemd --user`）やセッションには、再ログインするまで補助グループが付かないためである。`nixos-upgrade` はユーザーマネージャを作り直さず、atelier は自動で再起動しない。ACL は uid で判定されるので、反映だけで効く。
 - **preview `echo-bot` での namespace 反映とヘルスチェック**:
   - `aud` は Pod の Namespace から決まる（`monitoring-pwa.$(POD_NAMESPACE)`）。`spiffe-helper` 自身は HCL 内の環境変数展開を持たないため、init コンテナ（Downward API で `POD_NAMESPACE` を受け取る）で `helper.conf` を生成して設定用 `emptyDir` に置くなど、Namespace が自動反映される構成を採る。
   - `nuage-workspace` の `probes.rego` が全コンテナに `readinessProbe` / `livenessProbe` を要求するため、サイドカーでは `spiffe-helper` 組み込みの `health_checks`（`/ready` は全 `jwt_svids` ファイルの初回書き込み完了後に `200 OK`、`/live` は書き込み失敗が無ければ `200 OK`）を使用する。何らかの制約で `health_checks` を使えない場合のみ、ファイルの更新時刻等を検査する `exec` probe（distroless イメージにはシェルが無いため実行バイナリ構成に留意）に切り替える。
@@ -427,7 +428,7 @@ atelier の bot と preview の `echo-bot` は、送り側の接続設定を以�
 - **開発中の接続先と移行**:
   - Step 2 が `nuage-monitoring-stack` にマージされる前は、従来どおり preview の静的トークン（`https://monitoring-pr-<N>.wpcapp.net/slack/api/`）で進める。
   - Step 1-C および Step 2 マージ後の通常開発は、本番 URL（`https://monitoring.wpcapp.net/slack/api/`）と本番 JWT ファイル（`/run/monitoring-bot-token/monitoring-pwa.jwt`）へ接続する（開いている PR が無い期間もそのまま開発できる）。
-  - 特定の開いている PR preview 環境へ繋いで検証したい場合のみ、`nuage-cluster/nix/hosts/atelier/configuration.nix` のオプション（例: `previewPrNumber = <N>;`）を設定して `nixos-upgrade` で preview 用 JWT ファイル（`/run/monitoring-bot-token/monitoring-pwa-preview.jwt`、`aud=monitoring-pwa.nuage-monitoring-stack-pr-<N>`）を出力させ、bot 側の `SLACK_API_BASE_URL` を `https://monitoring-pr-<N>.wpcapp.net/slack/api/`、`SLACK_*_TOKEN_FILE` を `/run/monitoring-bot-token/monitoring-pwa-preview.jwt` に向ける（`ClusterStaticEntry` は `unix:user:monitoring-bot-token` のまま変更不要）。
+  - 特定の開いている PR preview 環境へ繋いで検証したい場合のみ、`nuage-cluster/nix/hosts/atelier/spire.nix` のオプション `nuage.atelier.spire.previewPrNumber = <N>;` を設定して `nixos-upgrade` で preview 用 JWT ファイル（`/run/monitoring-bot-token/monitoring-pwa-preview.jwt`、`aud=monitoring-pwa.nuage-monitoring-stack-pr-<N>`）を出力させ、bot 側の `SLACK_API_BASE_URL` を `https://monitoring-pr-<N>.wpcapp.net/slack/api/`、`SLACK_*_TOKEN_FILE` を `/run/monitoring-bot-token/monitoring-pwa-preview.jwt` に向ける（`ClusterStaticEntry` は `unix:user:monitoring-bot-token` のまま変更不要）。
 
 ---
 
@@ -636,7 +637,7 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
 
 1. **SPIRE ルート CA の生成と SOPS 格納（初回のみ）**:
    - 長寿命の自己署名ルート CA を 1 つ作成し、秘密鍵を SOPS で暗号化して格納、ルート証明書（公開情報）を git に配置する。
-   - SSH CA（`terraform/pve/hosts-secrets/ssh-ca.yaml`）は `*admin_key` と `*master_key` のみが復号でき Argo CD には開かせないのに対し、SPIRE ルート CA の秘密鍵は `spire-server` が利用する k8s Secret として Argo CD（KSOPS 等）が復号・展開する必要がある。そのため `.sops.yaml` の `creation_rules` に `*argocd_key` を含め、`manifests/` 配下（例: `manifests/apps/spire/overlays/prod/` 等）に配置する（スクリプト名・SOPS ファイルパス・ルート証明書パス・有効期間等の細部は `nuage-cluster` の実装に従う）。
+   - SSH CA（`terraform/pve/hosts-secrets/ssh-ca.yaml`）は `*admin_key` と `*master_key` のみが復号でき Argo CD には開かせないのに対し、SPIRE ルート CA の秘密鍵は `spire-server` が利用する k8s Secret として Argo CD（argocd-vault-plugin）が復号・展開する必要がある。そのため `.sops.yaml` の `creation_rules` に `*argocd_key` を含め、`manifests/apps/spire/overlays/prod/secrets.yaml` に置く。ルート CA は `scripts/gen-spire-upstream-ca.sh` が作る（ECDSA P-256、有効期間 10 年。Server の中間 CA の TTL は 24 時間）。
    - `nuage-cluster` に用意されたルート CA 生成スクリプトを人間が実行し、生成された SOPS ファイルおよびルート証明書をコミット・push する。
 2. **SSH CA 秘密鍵の生成と SOPS 格納（初回のみ）**:
    - `nuage-cluster/.sops.yaml` の `creation_rules` に `terraform/pve/hosts-secrets/ssh-ca\.yaml$`（受信者は `*admin_key` と `*master_key` のみ）を追加する。
@@ -669,7 +670,7 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
    ssh atelier 'sudo systemctl start nixos-upgrade; journalctl -u nixos-upgrade -n 20 --no-pager -o cat'
    ssh atelier 'sudo systemctl status spire-agent monitoring-bot-token --no-pager'
    ```
-   - 特定の PR preview 環境へ繋ぎたい場合は、`nuage-cluster/nix/hosts/atelier/configuration.nix` の `previewPrNumber` オプションを対象 PR 番号へ更新して push・`nixos-upgrade` し、preview 用 JWT ファイル（`monitoring-pwa-preview.jwt`）を生成させたうえで bot の接続先を向ける（不要時は `null` 等に戻す）。
+   - 特定の PR preview 環境へ繋ぎたい場合は、`nuage-cluster/nix/hosts/atelier/spire.nix` の `nuage.atelier.spire.previewPrNumber` オプションを対象 PR 番号へ更新して push・`nixos-upgrade` し、preview 用 JWT ファイル（`monitoring-pwa-preview.jwt`）を生成させたうえで bot の接続先を向ける（不要時は `null` 等に戻す）。
 
 ---
 
@@ -688,7 +689,7 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
 4. **Socket Mode・JWT ファイル更新・環境別 `aud`・`chat.update` の実動作確認**:
    - **確認方法**:
      - `echo-bot` が共有 `emptyDir` 上の JWT ファイル（`SLACK_BOT_TOKEN_FILE` / `SLACK_APP_TOKEN_FILE`）を毎回読み込んで `http://monitoring-pwa-backend/slack/api/apps.connections.open` を直接呼び出し、返却された WebSocket URL へ接続してメンション応答が返ること、`invalid_auth` 時にリクエストが通らないこと、および JWT 更新や WebSocket 再接続時にも新トークンが使われることを確認する。
-     - `atelier` 上の `spiffe-helper` が、`unix:user:monitoring-bot-token` セレクタの単一 `ClusterStaticEntry` から本番用 `aud`（`monitoring-pwa`）および preview 用 `aud`（`monitoring-pwa.nuage-monitoring-stack-pr-<N>`）の JWT-SVID ファイルをそれぞれ書き出し、`nixos` ユーザーのみが読み取れる権限（`0640`）になっていることを確認する。
+     - `atelier` 上の `spiffe-helper` が、`unix:user:monitoring-bot-token` セレクタの単一 `ClusterStaticEntry` から本番用 `aud`（`monitoring-pwa`）および preview 用 `aud`（`monitoring-pwa.nuage-monitoring-stack-pr-<N>`）の JWT-SVID ファイルをそれぞれ書き出し、`nixos` ユーザーのみが読み取れる権限（`0640` と `user:nixos:r--` の ACL）になっていることを、`getfacl` と `systemd-run --user` からの読み取りで確認する。
      - 異なる環境の `aud`（例: preview 用 `aud` の JWT-SVID を本番 `monitoring-pwa` へ送信した場合）が拒否されること、および `chat.update` で他者の投稿更新が `cant_update_message` で拒否されることを確認する。
 
 ---
