@@ -298,50 +298,37 @@ AI エージェントは SOPS 操作禁止ルールに従い、CA 秘密鍵の�
 sequenceDiagram
     autonumber
     participant Human as 人間
-    participant Git as Git / SOPS
-    participant Agent as atelier: spire-agent
-    participant Helper as atelier: spiffe-helper
-    participant Bot as atelier: bot (nixos)
-    participant Server as k8s: spire-server
-    participant OIDC as k8s: OIDC Discovery Provider
-    participant PWA as k8s: monitoring-pwa-backend
+    participant Git as Git /<br/>SOPS
+    participant Bot as atelier<br/>helper / bot
+    participant Agent as atelier<br/>spire-agent
+    participant Server as k8s<br/>spire-server
+    participant PWA as k8s<br/>monitoring-pwa
 
-    rect rgb(235, 245, 255)
-        Note over Human,PWA: フェーズ 1: 事前準備（CA 生成・既存鍵への署名・配布）
-        Human->>Git: SSH CA 鍵ペアを生成し、秘密鍵を ssh-ca.yaml (SOPS) へ、<br/>公開鍵を .ssh/ssh-ca.pub と manifests/apps/spire/base/ssh-ca.pub へ配置
-        Git-->>Server: Argo CD / ConfigMap spire-ssh-ca 経由で<br/>/etc/spire/ssh/ssh-ca.pub をマウント
-        Human->>Git: scripts/gen-host-keys.sh --sign-only atelier で署名し、<br/>atelier-cert.pub (.ssh/certs/ と nix/hosts/atelier/) を配置
-        Note right of Human: 既存ホスト秘密鍵と known_hosts は変更せず、<br/>CA 公開鍵の一致検証後に証明書ファイルのみを追加発行
-        Git-->>Agent: NixOS 反映により /etc/spire/atelier-cert.pub を配置<br/>(既存の /var/lib/nix-provisioning/ssh_host_ed25519_key は不変)
-    end
+    Note over Human,PWA: フェーズ 1: 事前準備（CA 生成・既存鍵への署名・配布）
+    Human->>Git: CA 鍵生成（秘密鍵は SOPS）と<br/>CA 公開鍵を配置
+    Git-->>Server: Argo CD 経由で<br/>CA 公開鍵をマウント
+    Human->>Git: --sign-only で既存鍵に署名<br/>atelier-cert.pub のみ追加<br/>（既存鍵・known_hosts は不変）
+    Git-->>Agent: NixOS 反映で<br/>証明書ファイルを配置
 
-    rect rgb(240, 252, 244)
-        Note over Agent,Server: フェーズ 2: 稼働時 sshpop ノード認証（二重検証）
-        Agent->>Agent: LoadCredential で既存ホスト秘密鍵<br/>(/var/lib/nix-provisioning/ssh_host_ed25519_key) を読み込み
-        Agent->>Server: spire.wpcapp.net:443 へ接続<br/>(HAProxy TCP 素通し -> Cilium Ingress TLS passthrough -> spire-server:443)
-        Agent->>Server: atelier-cert.pub を提示
-        Server->>Server: [検証 1] /etc/spire/ssh/ssh-ca.pub で CA 署名を検証し、<br/>先頭 principal (atelier) から Agent ID を決定
-        Server-->>Agent: ランダムなチャレンジを返却
-        Agent->>Agent: 既存ホスト秘密鍵でチャレンジに署名
-        Agent->>Server: チャレンジ署名を返信
-        Server->>Server: [検証 2] 証明書内の atelier 公開鍵でチャレンジ署名を検証<br/>(二重検証成立 -> spiffe://nuage/spire/agent/sshpop/atelier を確定)
-    end
+    Note over Human,PWA: フェーズ 2: 稼働時 sshpop ノード認証（二重検証）
+    Agent->>Agent: LoadCredential で<br/>既存ホスト秘密鍵を読込
+    Agent->>Server: spire.wpcapp.net へ<br/>TLS passthrough 接続し<br/>atelier-cert.pub を提示
+    Server->>Server: [検証 1] CA 公開鍵で署名を検証<br/>先頭 principal から Agent ID 決定
+    Server-->>Agent: ランダムなチャレンジ返却
+    Agent->>Agent: 既存ホスト秘密鍵で署名
+    Agent->>Server: チャレンジ署名を返信
+    Server->>Server: [検証 2] 証明書内公開鍵で<br/>チャレンジ署名を検証
 
-    rect rgb(255, 248, 235)
-        Note over Agent,PWA: フェーズ 3: トークン発行・API 通信・JWKS 検証
-        Helper->>Agent: Workload API (/run/spire/sockets/agent.sock) で<br/>aud=monitoring-pwa の JWT-SVID を要求
-        Agent->>Agent: unix:user:monitoring-bot-token を確認
-        Agent->>Server: ClusterStaticEntry (atelier-monitoring-bot) に基づき JWT-SVID を要求
-        Server-->>Agent: 5 分寿命の JWT-SVID (sub=spiffe://nuage/host/atelier/bot) を発行
-        Agent-->>Helper: JWT-SVID を返却
-        Helper->>Helper: /run/monitoring-bot-token/monitoring-pwa.jwt (0640) へ<br/>アトミック書き出し (期限前に自動更新を反復)
-        Bot->>Helper: /run/monitoring-bot-token/monitoring-pwa.jwt を毎回読み込み<br/>(API 呼び出し・接続ごと)
-        Bot->>PWA: Authorization: Bearer <JWT-SVID> 付きで<br/>https://monitoring.wpcapp.net/slack/api/... を呼び出し
-        PWA->>OIDC: http://spiffe-oidc-discovery-provider.spire.svc.cluster.local/keys から<br/>JWKS を取得 (キャッシュ)
-        OIDC-->>PWA: JWKS 公開鍵セットを返却
-        PWA->>PWA: 署名・exp/nbf・aud・sub 許可リスト (BOT_USERS_JSON) を検証
-        PWA-->>Bot: API レスポンスを返却
-    end
+    Note over Human,PWA: フェーズ 3: トークン発行・API 通信・JWKS 検証
+    Bot->>Agent: [helper] Workload API で<br/>JWT-SVID を要求
+    Agent->>Agent: unix:user セレクタを確認<br/>(monitoring-bot-token)
+    Agent->>Server: ClusterStaticEntry に基づき<br/>JWT-SVID を要求
+    Server-->>Agent: 5 分寿命の JWT-SVID 発行<br/>(sub: .../atelier/bot)
+    Agent-->>Bot: JWT-SVID を返却
+    Bot->>Bot: [helper] 0640 で書出・自動更新<br/>[bot] 呼出ごとに読込
+    Bot->>PWA: Bearer JWT 付きで<br/>Slack 互換 API を呼出
+    PWA->>PWA: OIDC Provider (/keys) から<br/>JWKS を取得し<br/>署名・exp・aud・sub を検証
+    PWA-->>Bot: API レスポンス返却
 ```
 
 ---
