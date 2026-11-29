@@ -265,6 +265,72 @@ AI エージェントは SOPS 操作禁止ルールに従い、CA 秘密鍵の�
   - `scripts/gen-host-keys.sh` を拡張する（または同ディレクトリに `scripts/sign-host-keys.sh` を追加し、`gen-host-keys.sh` からも呼び出せるようにする）。
   - 既存のホスト鍵を作り直さず、`.ssh/known_hosts`（または SOPS の `host-keys.yaml` から抽出した公開鍵）に対して `ssh-keygen -s` でホスト証明書だけを発行する `--sign-only <ホスト名>...`（例: `-h -I "<host>" -n "<host>" -V "+520w"` 等、長期運用またはローテーション前提）を用意し、`atelier` は既存のホスト鍵を保持したまま署名する。
 
+#### 3.4. SSH CA・既存ホスト鍵署名・JWT-SVID 認証の全体像
+
+##### 「既存の鍵に署名する」とは何か・二重検証の意味
+
+`nuage-cluster` の `scripts/gen-host-keys.sh --sign-only atelier`、`nix/modules/spire-agent.nix`、`nix/hosts/atelier/configuration.nix`、および `nix/hosts/atelier/spire.nix` における実装は、以下の仕組みで動作する。
+
+1. **既存鍵ペアは不変であり、証明書ファイルを別発行するだけである**:
+   - `atelier` 既存のホスト秘密鍵（`/var/lib/nix-provisioning/ssh_host_ed25519_key`、実体は `terraform/pve/hosts-secrets/host-keys.yaml` で SOPS 管理され、Terraform cloud-config により `0600 root:root` で配置）および公開鍵（`.ssh/known_hosts` に登録済み）は一切変更しない。既存の公開鍵ファイルへの追記も行わない。
+   - `scripts/gen-host-keys.sh --sign-only atelier` は、まず CA 秘密鍵（`terraform/pve/hosts-secrets/ssh-ca.yaml`）を復号して算出した公開鍵が `.ssh/ssh-ca.pub` および `manifests/apps/spire/base/ssh-ca.pub` と一致することを検証したうえで、`.ssh/known_hosts` から `atelier` の既存公開鍵を読み取り、CA 秘密鍵を用いて `ssh-keygen -q -s <CA秘密鍵> -I atelier -h -n atelier -V +520w <既存公開鍵>` で署名し、**新しいホスト証明書ファイル `atelier-cert.pub`**（`.ssh/certs/atelier-cert.pub` および `nix/hosts/atelier/atelier-cert.pub`）を追加発行する（`./nix` がサブディレクトリ Flake であるため `nix/hosts/atelier/` 配下にも複製する）。
+   - `atelier-cert.pub` は CA 秘密鍵で署名された公開証明書（秘密情報を含まない）であるため、平文のまま git 管理し、`nix/hosts/atelier/spire.nix`（`environment.etc."spire/atelier-cert.pub"`）経由で `atelier` の `/etc/spire/atelier-cert.pub` に配布できる。
+2. **なぜ既存ホスト鍵を作り直さないのか**:
+   - `atelier` のホスト鍵は `sshd` のホスト鍵であるだけでなく、`sops-nix` がホスト上のシークレット（`agent_ed25519` 等）を復号するための Age 鍵も兼ねている（`nix/hosts/atelier/configuration.nix` の `services.openssh.hostKeys` を `sops.age.sshKeyPaths` の既定値が参照する）。
+   - 既存鍵を作り直すと `.sops.yaml` の `*atelier` 受信者更新・`sops updatekeys`・Terraform によるプロビジョニング更新・`.ssh/known_hosts` の更新が連鎖的に必要になるため、既存鍵を不変のまま保ち、ホスト証明書だけを外付けで追加する。
+3. **なぜ稼働時に二重検証（`sshpop`: SSH Proof of Possession）になるのか**:
+   - `atelier-cert.pub` は公開証明書であり git 上に置かれているため、証明書ファイルを提示しただけでは「本物の `atelier` である」証明にならない（第三者が証明書を複製して提示できる）。
+   - そのため稼働時の `sshpop` では、① `spire-server` が `/etc/spire/ssh/ssh-ca.pub`（CA 公開鍵）で `atelier-cert.pub` の CA 署名を検証し、証明書内の先頭 principal（`atelier`）をそのまま `.Hostname` として Agent ID（`spiffe://nuage/spire/agent/sshpop/atelier`）を決定する（**「CA が認めた `atelier` 名義の公開鍵である」** 確認）と同時に、② `spire-server` が発行したランダムなチャレンジに対し `spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）で読み込んだ `/var/lib/nix-provisioning/ssh_host_ed25519_key`（既存ホスト秘密鍵）で署名して返信し、`spire-server` が証明書内の公開鍵で署名を検証する（**「対応する秘密鍵を現に保持している本物である」** 確認）。サーバー側は期待ホスト名との照合を行わないため、CA が誤った principal に署名しないことが安全上の前提となる。
+   - この二重検証により、CA 秘密鍵を `spire-server` や `atelier` へ配ることなく「認証局が認めた正当な `atelier` クライアントである」ことが証明される。
+
+##### 4 種類の鍵・証明書・トークンの対比
+
+| 種別 | 変更の有無 | 役割 | 置き場所（Git / SOPS / 稼働環境） | 誰が持つか（署名・参照・保持主体） |
+| :--- | :--- | :--- | :--- | :--- |
+| **① SSH CA 鍵ペア** | 新規（親玉） | ホスト証明書へ署名する認証局（秘密鍵）と、その署名を検証する公開鍵（公開鍵） | 秘密鍵: `terraform/pve/hosts-secrets/ssh-ca.yaml`（SOPS、`*admin_key` と `*master_key` のみ復号可）<br/>公開鍵: `.ssh/ssh-ca.pub`、`manifests/apps/spire/base/ssh-ca.pub`（git 管理）→ ConfigMap `spire-ssh-ca` 経由で `spire-server` の `/etc/spire/ssh/ssh-ca.pub` にマウント | 秘密鍵は人間がホスト証明書へ署名するときだけ一時復号して使う（k8s や `atelier` には置かない）。公開鍵は `spire-server` が参照し、ホスト証明書の検証に使う。 |
+| **② `atelier` 既存ホスト鍵ペア** | 不変 | `sshd`・`sops-nix`（Age 鍵兼用）および `sshpop` チャレンジ署名用の本体鍵ペア | 秘密鍵: `terraform/pve/hosts-secrets/host-keys.yaml`（SOPS）→ Terraform cloud-config が `/var/lib/nix-provisioning/ssh_host_ed25519_key`（`0600 root:root`）に配置<br/>公開鍵: `.ssh/known_hosts`（git 管理） | 秘密鍵は `sshd`・`sops-nix` が利用するほか、`spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）経由で読み、チャレンジ署名に使う。公開鍵は SSH 接続先検証および `--sign-only` 時の署名対象入力として読む。 |
+| **③ `atelier` ホスト証明書 `atelier-cert.pub`** | 新規発行（① の秘密鍵で ② の公開鍵に署名） | CA が `atelier` の既存公開鍵を保証する公開証明書 | `.ssh/certs/atelier-cert.pub` および `nix/hosts/atelier/atelier-cert.pub`（平文で git 管理）→ NixOS 設定で `atelier` の `/etc/spire/atelier-cert.pub` に配置 | `spire-agent` が保持し、`sshpop` 開始時に `spire-server` へ提示する（公開情報だが、`spire-server` にとっては CA の保証付き名札となる）。 |
+| **④ JWT-SVID** | 5 分寿命（自動更新） | `atelier` bot が `monitoring-pwa-backend` へ提示する短寿命の認証トークン | `atelier` の `/run/monitoring-bot-token/monitoring-pwa.jwt`（メモリ上の tmpfs `/run`、権限 `0640`、所有者 `monitoring-bot-token:monitoring-bot-token`） | `spire-server` が発行し、`spiffe-helper`（`spiffe-helper-monitoring-bot-token` サービス、`monitoring-bot-token` ユーザー）が Workload API 経由で取得・アトミック書き出しする。`bot`（`nixos` ユーザー、`monitoring-bot-token` グループ所属）が呼び出しごとに読んで送信し、`monitoring-pwa-backend` が検証する。 |
+
+##### 統合シーケンス図（事前準備 → `sshpop` 二重検証 → JWT-SVID 発行・API 検証）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Human as 人間
+    participant Git as Git /<br/>SOPS
+    participant Bot as atelier<br/>helper / bot
+    participant Agent as atelier<br/>spire-agent
+    participant Server as k8s<br/>spire-server
+    participant PWA as k8s<br/>monitoring-pwa
+
+    Note over Human,PWA: フェーズ 1: 事前準備（CA 生成・既存鍵への署名・配布）
+    Human->>Git: CA 鍵生成（秘密鍵は SOPS）と<br/>CA 公開鍵を配置
+    Git-->>Server: Argo CD 経由で<br/>CA 公開鍵をマウント
+    Human->>Git: --sign-only で既存鍵に署名<br/>atelier-cert.pub のみ追加<br/>（既存鍵・known_hosts は不変）
+    Git-->>Agent: NixOS 反映で<br/>証明書ファイルを配置
+
+    Note over Human,PWA: フェーズ 2: 稼働時 sshpop ノード認証（二重検証）
+    Agent->>Agent: LoadCredential で<br/>既存ホスト秘密鍵を読込
+    Agent->>Server: spire.wpcapp.net へ<br/>TLS passthrough 接続し<br/>atelier-cert.pub を提示
+    Server->>Server: [検証 1] CA 公開鍵で署名を検証<br/>先頭 principal から Agent ID 決定
+    Server-->>Agent: ランダムなチャレンジ返却
+    Agent->>Agent: 既存ホスト秘密鍵で署名
+    Agent->>Server: チャレンジ署名を返信
+    Server->>Server: [検証 2] 証明書内公開鍵で<br/>チャレンジ署名を検証
+
+    Note over Human,PWA: フェーズ 3: トークン発行・API 通信・JWKS 検証
+    Bot->>Agent: [helper] Workload API で<br/>JWT-SVID を要求
+    Agent->>Agent: unix:user セレクタを確認<br/>(monitoring-bot-token)
+    Agent->>Server: ClusterStaticEntry に基づき<br/>JWT-SVID を要求
+    Server-->>Agent: 5 分寿命の JWT-SVID 発行<br/>(sub: .../atelier/bot)
+    Agent-->>Bot: JWT-SVID を返却
+    Bot->>Bot: [helper] 0640 で書出・自動更新<br/>[bot] 呼出ごとに読込
+    Bot->>PWA: Bearer JWT 付きで<br/>Slack 互換 API を呼出
+    PWA->>PWA: OIDC Provider (/keys) から<br/>JWKS を取得し<br/>署名・exp・aud・sub を検証
+    PWA-->>Bot: API レスポンス返却
+```
+
 ---
 
 ### 4. JWT-SVID ファイル配信の設計（`spiffe-helper`）
