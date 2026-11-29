@@ -15,7 +15,7 @@
    - 将来的な Pod 間・ノード間の通信路暗号化は、基盤側（Cilium の WireGuard / ztunnel 等）で担う。アプリケーションは通信相手の TLS 証明書配布や鍵管理を個別に抱えない。
 2. **認証はアプリ層で SPIFFE JWT-SVID を使う**:
    - HTTP / WebSocket ベースのサーバー間通信の認証には、SPIRE が発行する短寿命な **JWT-SVID**（`Authorization: Bearer <JWT-SVID>`）を用いる。
-   - サービスの再構築やスケール時にも事前の鍵発行・シークレット配布を不要にし、ステートレスな運用を保つ。
+   - サービス側の再構築やスケール時にも個別の静的トークン配布を不要にし、SPIRE Server 自体も永続ストレージ（PVC や外部 DB）を持たないステートレスな構成とする。ただし完全な無秘密ではなく、クラスタとノードの信頼の基点となる宣言された秘密（SPIRE ルート CA 秘密鍵および SSH CA 秘密鍵）は SOPS で宣言管理する。
 3. **JWT を扱えない経路の方針（X.509-SVID mTLS）**:
    - PostgreSQL・etcd 等の JWT-SVID を扱えないミドルウェア通信、および基盤の通信路暗号化が届かない NixOS ↔ NixOS 間の経路（例: `lm-server` ↔ Victoria 等）には、**X.509-SVID による mTLS** を用いる方針とする。
    - ただし X.509-SVID mTLS の具体実装は本フェーズの対象外であり、今後の導入時に別設計として具体化する。
@@ -119,7 +119,7 @@ flowchart LR
     end
 
     subgraph K8sSpire["k8s ns: spire (privileged)"]
-        SServer["spire-server:8081<br/>(KeyManager: memory)"]
+        SServer["spire-server:8081<br/>(UpstreamAuthority: disk / KeyManager: memory)"]
         OIDC["spiffe-oidc-discovery-provider:80<br/>(HTTP /keys)"]
         KAgent["spire-agent DaemonSet<br/>(k8s_psat + spiffe-csi-driver)"]
         SServer --- OIDC
@@ -165,7 +165,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | Trust Domain | `nuage` | 全環境共通 |
 | クラスタ名 (`clusterName`) | `nuage` | `k8s_psat` の親 SPIFFE ID に使用 |
-| `KeyManager` | `memory` | CA 鍵を永続化せず RAM 上のみで保持（`disk` は無効化） |
+| `UpstreamAuthority` | `disk` | 長寿命の自己署名ルート CA（秘密鍵は SOPS、ルート証明書は git 管理。配置パス・有効期間等は `nuage-cluster` の実装に従う）を使用 |
+| `KeyManager` | `memory` | Server の中間 CA 鍵および JWT-SVID 署名鍵を永続化せず RAM 上のみで保持（`disk` は無効化） |
 | `DataStore` | `sql` (`sqlite3`) | `persistence.enabled: false`（`emptyDir` 上の使い捨て。PVC 不使用） |
 | `spire-server` レプリカ / 更新戦略 | `replicaCount: 1`、`updateStrategy.type: Recreate` | メモリ鍵のため単一インスタンス＋再作成で鍵不整合を防ぐ |
 | JWT-SVID デフォルト TTL | `5m` | 短寿命トークン原則に準拠 |
@@ -188,7 +189,7 @@ flowchart LR
             cert_authorities_path: "/etc/spire/ssh/ssh-ca.pub"
             agent_path_template: "/{{ .PluginName }}/{{ .Hostname }}"
   ```
-- **ステートレス再起動時の挙動**: SPIRE Server 再起動時は CA 鍵と SQLite が初期化され、新しい CA 鍵が生成される。`spire-controller-manager` が CRD から登録エントリを再同期し、OIDC Discovery Provider が新公開鍵を `/keys` に反映する。Agent がキャッシュ済みバンドルとの不一致で再接続に失敗しないよう、Agent 側のブートストラップ設定・再起動追従を「実装で最初に確かめること」で確認する。
+- **ステートレス再起動時の挙動**: SPIRE Server は永続ストレージや外部 DB 等の状態を持たないが、信頼の基点として宣言された秘密（ルート CA 秘密鍵および SSH CA 秘密鍵）を SOPS で保持する構成である。SPIRE Server 再起動時は中間 CA 鍵・JWT-SVID 署名鍵・SQLite が初期化され、固定されたルート CA（`UpstreamAuthority "disk"`）の下で新しい中間 CA 鍵と JWT-SVID 署名鍵が再生成される。`spire-controller-manager` が CRD から登録エントリを再同期し、OIDC Discovery Provider が新しい JWT-SVID 署名公開鍵を `/keys` に反映するため、`monitoring-pwa` は JWKS の再取得で追従する。Agent 側は固定されたルート CA 証明書を信頼しているため、中間 CA が再起動のたびに作り直されても再ブートストラップ不要で検証・再接続できる。
 
 #### 2.3. atelier からの接続経路（`spire.wpcapp.net` / TLS passthrough）
 
@@ -218,7 +219,7 @@ flowchart LR
 
 - **モジュール**: `nuage-cluster/nix/modules/spire-agent.nix` を新設し、`nuage-cluster/nix/hosts/atelier/configuration.nix` から import する。
 - **パッケージ**: nixpkgs の `pkgs.spire-agent`（`pkgs.spire` 系統）を使用する。
-- **Server 接続先**: `server_address = "spire.wpcapp.net"`, `server_port = "443"`, `trust_domain = "nuage"`, `insecure_bootstrap = true`。
+- **Server 接続先と信頼バンドル**: `server_address = "spire.wpcapp.net"`, `server_port = "443"`, `trust_domain = "nuage"` とし、`insecure_bootstrap` は使わず git 管理下のルート証明書を `trust_bundle_path` に指定する（ファイルパスおよび NixOS モジュールオプションの細部は `nuage-cluster` の実装に従う）。
 - **NodeAttestor (`sshpop`)**:
   - `host_key_path = "/var/lib/nix-provisioning/ssh_host_ed25519_key"`（既存の cloud-init 配置鍵。VM 再作成時も `host-keys.yaml` から復元される）。
   - `host_cert_path = "/etc/spire/atelier-cert.pub"`（git 管理下の `.ssh/certs/atelier-cert.pub` を NixOS 設定で配置）。
@@ -228,9 +229,9 @@ flowchart LR
   - `spiffe-helper` サービス（`monitoring-bot-token.service` および必要時の preview 用インスタンス）は専用の非特権 OS ユーザー **`monitoring-bot-token`**（`spire-agent` グループ所属）で実行する。これによりどのインスタンスが Workload API ソケットへ接続しても `unix:user:monitoring-bot-token` セレクタが付与される。
   - 一方、bot 本体を動かす `nixos` ユーザー（`nuage-cluster/nix/hosts/atelier/configuration.nix` の `programs.autopilot5.user = "nixos"`）は `spire-agent` グループへ入れない。
 - **Workload API ソケットパス**: `/run/spire/sockets/agent.sock`（`0660`、グループ `spire-agent` で保護し、`spiffe-helper` 以外の一般ユーザーから直接接続できないようにする）。
-- **ステートレス Server 追従とブートストラップのリスク**:
-  - `data_dir` を揮発性ディレクトリ（例: systemd の `RuntimeDirectory=spire-agent` による `/run/spire-agent`）に置き、`insecure_bootstrap = true` と組み合わせることで Server 再起動後の新 CA 鍵へ自動追従できる。
-  - ただし、`insecure_bootstrap = true` と揮発 `data_dir` の組み合わせは、Agent が再起動するたびに Server 証明書を事前検証なしに信用し直す（TOFU の反復）ことになる。通信経路は SDN / LAN 内に閉じるが、経路上のなりすましリスクを低減したい場合は、代替案として Let's Encrypt 等の公開 TLS 証明書を持つ HTTPS エンドポイント（または k8s 側の SPIRE Bundle Endpoint）を `trust_bundle_url` に指定してバンドルを取得する方式を検討する。
+- **ブートストラップ方式の選定と Server 再起動への追従**:
+  - `insecure_bootstrap = true` は Agent 起動のたびに Server 証明書を事前検証なしに信用する（TOFU の反復）ため採用しない。代わりに長寿命の自己署名ルート CA を固定し、Agent がルート証明書を `trust_bundle_path` で保持する方式（B 案）を採る。これにより、Server が再起動して中間 CA を作り直しても、Agent は同じルート CA の署名チェーンとして検証して安全に再接続できる。
+  - なお、公開 TLS 証明書を持つ HTTPS エンドポイントからバンドルを取得する `trust_bundle_url` 方式（A 案）は、SPIRE 用の新しい入口やホスト名を追加する必要が生じるため採らなかった。既存の `spire.wpcapp.net`（TLS passthrough）以外の入口を増やさず構成を単純に保つ。
 
 #### 3.2. `ClusterStaticEntry`（atelier の bot）
 
@@ -617,8 +618,8 @@ atelier の bot と preview の `echo-bot` は、送り側の接続設定を以�
 並行作業も可能だが、実機結合テストは **Step 1-B（`nuage-cluster` 基盤）→ 人間手順（SSH CA・署名）→ Step 1-C（`nuage-cluster` atelier 有効化）→ Step 2（`nuage-monitoring-stack` 改修）** の順で収束させる（並行実装リポジトリの計画との整合を保つため、旧設計の **Step 1-A は廃止** とし、Step 1-B 以降の番号は維持する）。
 
 1. **Step 1-A（廃止）**: 旧設計の自作トークン付与プロキシ（`spiffe-token-proxy`）の実装・コンテナイメージビルド・Nix パッケージ化は不要となり廃止した。
-2. **Step 1-B（`nuage-cluster`）**: `manifests/apps/spire/`（SPIRE Server / Agent / CSI Driver / OIDC Discovery Provider / Cilium TLS passthrough Ingress / `ClusterSPIFFEID`）・`manifests/apps/preview-network-policy.yaml` 更新・`scripts/gen-host-keys.sh`（または `sign-host-keys.sh`）署名機能追加・`nix/modules/spire-agent.nix` および `spiffe-helper`（v0.12.4 以上）用 NixOS モジュール作成。
-3. **人間作業（Step 1-B と Step 1-C の間）**: SSH CA 鍵生成・SOPS 格納・`atelier` ホスト鍵への署名・CA 公開鍵と署名済み証明書のコミット・push（詳細は 7.2 節）。
+2. **Step 1-B（`nuage-cluster`）**: `manifests/apps/spire/`（SPIRE Server の `UpstreamAuthority "disk"` 設定を含む / Agent / CSI Driver / OIDC Discovery Provider / Cilium TLS passthrough Ingress / `ClusterSPIFFEID`）・`manifests/apps/preview-network-policy.yaml` 更新・`scripts/gen-host-keys.sh`（または `sign-host-keys.sh`）署名機能およびルート CA 生成スクリプト追加・`nix/modules/spire-agent.nix`（`trust_bundle_path` 指定）および `spiffe-helper`（v0.12.4 以上）用 NixOS モジュール作成。
+3. **人間作業（Step 1-B と Step 1-C の間）**: SPIRE ルート CA 作成・SOPS 格納、SSH CA 鍵生成・SOPS 格納、`atelier` ホスト鍵への署名、ルート証明書・CA 公開鍵・署名済み証明書のコミット・push（詳細は 7.2 節）。
 4. **Step 1-C（`nuage-cluster`）**: `ClusterStaticEntry`（`parentID: "spiffe://nuage/spire/agent/sshpop/atelier"`、`selectors: ["unix:user:monitoring-bot-token"]`）を追加して `spire-server agent list` で一致を確かめ、`nix/hosts/atelier/configuration.nix` で `spire-agent` と `spiffe-helper`（`User=monitoring-bot-token` で本番 JWT ファイル `/run/monitoring-bot-token/monitoring-pwa.jwt` を常時生成、オプション `previewPrNumber` 指定時は preview 用 JWT ファイルも生成）を有効化し、push 後に人間が `nixos-upgrade` を実行する。
 5. **Step 2（`nuage-monitoring-stack`）**: **Step 1（`atelier` を含む SPIRE 基盤稼働）が完了した後に実行・マージする**（Step 2 マージ以降は preview も静的トークンを受け付けなくなるため、`atelier` bot の開発用接続先を維持する順序とする）。`monitoring-pwa/backend` の JWT-SVID 検証・複数 bot 対応実装（`config` / `domain` / `usecase` / `infra/spiffe` / `infra/realtime` / `adapter/slackapi`）・`echo-bot` のトークンファイル読み込み対応（`SLACK_BOT_TOKEN_FILE` / `SLACK_APP_TOKEN_FILE`・`authorize` フック・再接続時の再読み込み）・テスト/E2E 更新・`k8s/base/`（`secretKeyRef` 削除）・`k8s/overlays/preview/`（`echo-bot` 用 SA・`spiffe-helper` サイドカー・init コンテナ・`BOT_USERS_JSON`）・`k8s/overlays/prod/`（静的トークン廃止・`BOT_USERS_JSON` 設定）を更新する。
    - ※ 安全な移行順序として、PR preview 環境で `echo-bot`（および `atelier` bot）↔ `monitoring-pwa` の JWT-SVID 認証を結合確認してから、`nuage-monitoring-stack` の PR をマージして本番 `secrets.yaml` から静的トークンを落とす。
@@ -627,7 +628,10 @@ atelier の bot と preview の `echo-bot` は、送り側の接続設定を以�
 
 AI は SOPS 操作および本番反映を行わない。以下は人間が実行する手順である。
 
-1. **SSH CA 秘密鍵の生成と SOPS 格納（初回のみ）**:
+1. **SPIRE ルート CA の生成と SOPS 格納（初回のみ）**:
+   - 長寿命の自己署名ルート CA を 1 つ作成し、秘密鍵を SOPS で暗号化して格納、ルート証明書（公開情報）を git に配置する（SSH CA と同じ作法であり、スクリプト名・SOPS ファイルパス・ルート証明書パス・有効期間等の細部は `nuage-cluster` の実装に従う）。
+   - `nuage-cluster` に用意されたルート CA 生成スクリプトを人間が実行し、生成された SOPS ファイルおよびルート証明書をコミット・push する。
+2. **SSH CA 秘密鍵の生成と SOPS 格納（初回のみ）**:
    - `nuage-cluster/.sops.yaml` の `creation_rules` に `terraform/pve/hosts-secrets/ssh-ca\.yaml$`（受信者は `*admin_key` と `*master_key` のみ）を追加する。
    - 一時ディレクトリで CA 鍵ペアを生成し、秘密鍵を `sops encrypt` で `terraform/pve/hosts-secrets/ssh-ca.yaml` に保存、公開鍵を `.ssh/ssh-ca.pub` および `manifests/apps/spire/base/ssh-ca.pub` に配置して一時ファイルを破棄する。
    ```bash
@@ -641,7 +645,7 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
    cp "$TMP/ssh-ca.pub" manifests/apps/spire/base/ssh-ca.pub
    rm -rf "$TMP"
    ```
-2. **既存 `atelier` ホスト鍵への署名**:
+3. **既存 `atelier` ホスト鍵への署名**:
    ```bash
    cd ~/ghq/github.com/k-wa-wa/nuage-cluster
    # -n "<host>" でホスト名 (atelier) を先頭 principal に指定して署名する (agent_path_template の .Hostname 前提)
@@ -650,9 +654,9 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
    # atelier の spire-agent 起動後、SPIRE Server で Agent の実 ID を確認する:
    kubectl -n spire exec deploy/spire-server -c spire-server -- spire-server agent list
    ```
-3. **k8s 側（SPIRE / monitoring-pwa）の反映**:
+4. **k8s 側（SPIRE / monitoring-pwa）の反映**:
    - `nuage-cluster` および `nuage-monitoring-stack` の PR を確認・マージすると、Argo CD が自動で同期する。
-4. **NixOS（`atelier`）への反映・preview 用ファイル出力切り替え**:
+5. **NixOS（`atelier`）への反映・preview 用ファイル出力切り替え**:
    - `nuage-cluster` の `master` へマージ後、`atelier` で `nixos-upgrade` を起動してユニット稼働と JWT ファイル生成を確認する（別リポジトリの flake input 更新がある場合は `nix flake update <input> --flake ./nix` を先に行う）。
    ```bash
    ssh atelier 'sudo systemctl start nixos-upgrade; journalctl -u nixos-upgrade -n 20 --no-pager -o cat'
@@ -670,8 +674,8 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
    - **確認方法**: `spire` チャートをデプロイし、`ingress.cilium.io/tls-passthrough: "enabled"` 付きの `spire.wpcapp.net` Ingress を作成した状態で、atelier（またはテストクライアント）から `spire-agent` が TLS passthrough 経由で `spire-server:8081` にアテスト・接続できるか確認する。
    - **失敗時の切り分け・代替案**: だめなら Cilium Gateway API の `TLSRoute` を試す。それも不可なら人間に戻す（SPIRE Server の NixOS LXC 配置へ切り替え）。
 2. **ステートレス Server 再起動時の CA 追従**:
-   - **確認方法**: 接続済みの状態で `spire-server` Pod を削除・再起動して CA 鍵と SQLite を作り直し、① k8s `spire-agent`、② atelier `spire-agent`、③ `spiffe-oidc-discovery-provider` の JWKS（`/keys`）が自動追従し、古い `kid` ではない新 JWT-SVID を `monitoring-pwa` が検証できるか確認する。
-   - **失敗時の対処**: Agent が古い CA キャッシュを保持して再接続に失敗する場合は、Agent 側の `data_dir` を揮発領域にし再接続エラー時の自動再起動（または `ExecStartPre` でのバンドル初期化）で必ず再ブートストラップするようにする。
+   - **確認方法**: 接続済みの状態で `spire-server` Pod を削除・再起動して中間 CA 鍵・JWT-SVID 署名鍵・SQLite を作り直し、① k8s `spire-agent` および ② `trust_bundle_path` を持つ atelier `spire-agent` がともにルート CA の下の新しい中間 CA を受け入れて再接続できること、③ `spiffe-oidc-discovery-provider` の JWKS（`/keys`）が新しい署名鍵へ自動追従し、古い `kid` ではない新 JWT-SVID を `monitoring-pwa` が検証できることを確認する。
+   - **失敗時の対処**: Agent が再接続に失敗する場合は、`spire-server` の `UpstreamAuthority "disk"` がルート CA で中間 CA を正しく署名しているか、および Agent の `trust_bundle_path` に同一のルート証明書が配置されているかを確認する。
 3. **PSA `baseline` 環境における `csi.spiffe.io` インラインボリューム**:
    - **確認方法**: `nuage-monitoring-stack` の PR preview 環境（`pod-security.kubernetes.io/enforce: baseline`）で `csi.spiffe.io` ボリュームを持つ `echo-bot` Pod（`spiffe-helper` サイドカー）が Admission 拒否されず起動し、ソケット通信して `emptyDir` に JWT ファイルを書き込めるか確認する。
 4. **Socket Mode・JWT ファイル更新・環境別 `aud`・`chat.update` の実動作確認**:
