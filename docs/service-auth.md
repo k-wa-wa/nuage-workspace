@@ -280,7 +280,7 @@ AI エージェントは SOPS 操作禁止ルールに従い、CA 秘密鍵の�
    - 既存鍵を作り直すと `.sops.yaml` の `*atelier` 受信者更新・`sops updatekeys`・Terraform によるプロビジョニング更新・`.ssh/known_hosts` の更新が連鎖的に必要になるため、既存鍵を不変のまま保ち、ホスト証明書だけを外付けで追加する。
 3. **なぜ稼働時に二重検証（`sshpop`: SSH Proof of Possession）になるのか**:
    - `atelier-cert.pub` は公開証明書であり git 上に置かれているため、証明書ファイルを提示しただけでは「本物の `atelier` である」証明にならない（第三者が証明書を複製して提示できる）。
-   - そのため稼働時の `sshpop` では、① `spire-server` が `/etc/spire/ssh/ssh-ca.pub`（CA 公開鍵）で `atelier-cert.pub` の CA 署名と principal（`atelier`）を検証する（**「CA が認めた `atelier` の公開鍵である」** 確認）と同時に、② `spire-server` が発行したランダムなチャレンジに対し `spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）で読み込んだ `/var/lib/nix-provisioning/ssh_host_ed25519_key`（既存ホスト秘密鍵）で署名して返信し、`spire-server` が証明書内の公開鍵で署名を検証する（**「対応する秘密鍵を現に保持している本物である」** 確認）。
+   - そのため稼働時の `sshpop` では、① `spire-server` が `/etc/spire/ssh/ssh-ca.pub`（CA 公開鍵）で `atelier-cert.pub` の CA 署名を検証し、証明書内の先頭 principal（`atelier`）をそのまま `.Hostname` として Agent ID（`spiffe://nuage/spire/agent/sshpop/atelier`）を決定する（**「CA が認めた `atelier` 名義の公開鍵である」** 確認）と同時に、② `spire-server` が発行したランダムなチャレンジに対し `spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）で読み込んだ `/var/lib/nix-provisioning/ssh_host_ed25519_key`（既存ホスト秘密鍵）で署名して返信し、`spire-server` が証明書内の公開鍵で署名を検証する（**「対応する秘密鍵を現に保持している本物である」** 確認）。サーバー側は期待ホスト名との照合を行わないため、CA が誤った principal に署名しないことが安全上の前提となる。
    - この二重検証により、CA 秘密鍵を `spire-server` や `atelier` へ配ることなく「認証局が認めた正当な `atelier` クライアントである」ことが証明される。
 
 ##### 4 種類の鍵・証明書・トークンの対比
@@ -320,7 +320,7 @@ sequenceDiagram
         Agent->>Agent: LoadCredential で既存ホスト秘密鍵<br/>(/var/lib/nix-provisioning/ssh_host_ed25519_key) を読み込み
         Agent->>Server: spire.wpcapp.net:443 へ接続<br/>(HAProxy TCP 素通し -> Cilium Ingress TLS passthrough -> spire-server:443)
         Agent->>Server: atelier-cert.pub を提示
-        Server->>Server: [検証 1] /etc/spire/ssh/ssh-ca.pub で<br/>atelier-cert.pub の CA 署名と principal (atelier) を検証
+        Server->>Server: [検証 1] /etc/spire/ssh/ssh-ca.pub で CA 署名を検証し、<br/>先頭 principal (atelier) から Agent ID を決定
         Server-->>Agent: ランダムなチャレンジを返却
         Agent->>Agent: 既存ホスト秘密鍵でチャレンジに署名
         Agent->>Server: チャレンジ署名を返信
