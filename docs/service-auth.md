@@ -15,7 +15,7 @@
    - 将来的な Pod 間・ノード間の通信路暗号化は、基盤側（Cilium の WireGuard / ztunnel 等）で担う。アプリケーションは通信相手の TLS 証明書配布や鍵管理を個別に抱えない。
 2. **認証はアプリ層で SPIFFE JWT-SVID を使う**:
    - HTTP / WebSocket ベースのサーバー間通信の認証には、SPIRE が発行する短寿命な **JWT-SVID**（`Authorization: Bearer <JWT-SVID>`）を用いる。
-   - サービス側の再構築やスケール時にも個別の静的トークン配布を不要にし、SPIRE Server 自体も永続ストレージ（PVC や外部 DB）を持たないステートレスな構成とする。ただし完全な無秘密ではなく、クラスタとノードの信頼の基点となる宣言された秘密（SPIRE ルート CA 秘密鍵および SSH CA 秘密鍵）は SOPS で宣言管理する。
+   - サービス側の再構築やスケール時にも個別の静的トークン配布を不要にし、SPIRE Server 自体も永続ストレージ（PVC や外部 DB）を持たないステートレスな構成とする。ただし完全な無秘密ではなく、信頼の基点となる宣言された秘密（基盤側の SPIRE ルート CA 秘密鍵と、人間管理下の SSH CA 秘密鍵）は SOPS で宣言管理する。
 3. **JWT を扱えない経路の方針（X.509-SVID mTLS）**:
    - PostgreSQL・etcd 等の JWT-SVID を扱えないミドルウェア通信、および基盤の通信路暗号化が届かない NixOS ↔ NixOS 間の経路（例: `lm-server` ↔ Victoria 等）には、**X.509-SVID による mTLS** を用いる方針とする。
    - ただし X.509-SVID mTLS の具体実装は本フェーズの対象外であり、今後の導入時に別設計として具体化する。
@@ -189,7 +189,8 @@ flowchart LR
             cert_authorities_path: "/etc/spire/ssh/ssh-ca.pub"
             agent_path_template: "/{{ .PluginName }}/{{ .Hostname }}"
   ```
-- **ステートレス再起動時の挙動**: SPIRE Server は永続ストレージや外部 DB 等の状態を持たないが、信頼の基点として宣言された秘密（ルート CA 秘密鍵および SSH CA 秘密鍵）を SOPS で保持する構成である。SPIRE Server 再起動時は中間 CA 鍵・JWT-SVID 署名鍵・SQLite が初期化され、固定されたルート CA（`UpstreamAuthority "disk"`）の下で新しい中間 CA 鍵と JWT-SVID 署名鍵が再生成される。`spire-controller-manager` が CRD から登録エントリを再同期し、OIDC Discovery Provider が新しい JWT-SVID 署名公開鍵を `/keys` に反映するため、`monitoring-pwa` は JWKS の再取得で追従する。Agent 側は固定されたルート CA 証明書を信頼しているため、中間 CA が再起動のたびに作り直されても再ブートストラップ不要で検証・再接続できる。
+- **ステートレス再起動時の挙動**: SPIRE Server 自体は永続ストレージや外部 DB 等の状態を持たないが、信頼の基点として宣言された秘密（`spire-server` が保持する SPIRE ルート CA 秘密鍵と、従来どおり人間のみが保持する SSH CA 秘密鍵）を SOPS で管理する構成である。`spire-server` Pod に渡るのはルート CA の秘密鍵 1 つだけであり、SSH CA の秘密鍵は `spire-server` には渡さない。SPIRE Server 再起動時は中間 CA 鍵・JWT-SVID 署名鍵・SQLite が初期化され、固定されたルート CA（`UpstreamAuthority "disk"`）の下で新しい中間 CA 鍵と JWT-SVID 署名鍵が再生成される。`spire-controller-manager` が CRD から登録エントリを再同期し、OIDC Discovery Provider が新しい JWT-SVID 署名公開鍵を `/keys` に反映するため、`monitoring-pwa` は JWKS の再取得で追従する。Agent 側は固定されたルート CA 証明書（`trust_bundle_path`）を信頼しているため、中間 CA が再起動のたびに作り直されても信頼バンドルの検証（ブートストラップ）をやり直す必要はない。一方で DataStore は `emptyDir` 上の使い捨て SQLite であるため、Server 再起動時は Agent のノード登録（attested node）も消え、Agent 側での再アテストは引き続き必要である。
+- **ルート CA 秘密鍵の保護**: SPIRE ルート CA の秘密鍵は `spire` Namespace の k8s Secret として配置されるため、この Secret を読み取れる権限を持つ者は trust domain `nuage` 内の任意の SVID を偽造できる（SSH CA 秘密鍵よりも漏洩時の影響範囲が大きい）。したがって、この Secret を読み取れる RBAC を `spire-server` 等必要な主体のみに最小限に絞る。
 
 #### 2.3. atelier からの接続経路（`spire.wpcapp.net` / TLS passthrough）
 
@@ -230,7 +231,8 @@ flowchart LR
   - 一方、bot 本体を動かす `nixos` ユーザー（`nuage-cluster/nix/hosts/atelier/configuration.nix` の `programs.autopilot5.user = "nixos"`）は `spire-agent` グループへ入れない。
 - **Workload API ソケットパス**: `/run/spire/sockets/agent.sock`（`0660`、グループ `spire-agent` で保護し、`spiffe-helper` 以外の一般ユーザーから直接接続できないようにする）。
 - **ブートストラップ方式の選定と Server 再起動への追従**:
-  - `insecure_bootstrap = true` は Agent 起動のたびに Server 証明書を事前検証なしに信用する（TOFU の反復）ため採用しない。代わりに長寿命の自己署名ルート CA を固定し、Agent がルート証明書を `trust_bundle_path` で保持する方式（B 案）を採る。これにより、Server が再起動して中間 CA を作り直しても、Agent は同じルート CA の署名チェーンとして検証して安全に再接続できる。
+  - `insecure_bootstrap = true` は Agent 起動のたびに Server 証明書を事前検証なしに信用する（TOFU の反復）ため採用しない。代わりに長寿命の自己署名ルート CA を固定し、Agent がルート証明書を `trust_bundle_path` で保持する方式（B 案）を採る。これにより、Server が再起動して中間 CA を作り直しても、Agent は同じルート CA の署名チェーンとして検証できる。
+  - ただし、信頼バンドルの検証（ブートストラップ）は不要になったものの、Server 側の DataStore が `emptyDir` 上の使い捨て SQLite であるため、Server 再起動時は Agent のノード登録も消え、再アテスト自体は引き続き必要である。そのため Agent の `data_dir` は引き続き揮発領域（例: `/run/spire/agent` と起動前の初期化）に置き、再接続エラー時の自動再起動等によって再アテストできる構成を保つ（細部は `nuage-cluster` の実装に従う）。
   - なお、公開 TLS 証明書を持つ HTTPS エンドポイントからバンドルを取得する `trust_bundle_url` 方式（A 案）は、SPIRE 用の新しい入口やホスト名を追加する必要が生じるため採らなかった。既存の `spire.wpcapp.net`（TLS passthrough）以外の入口を増やさず構成を単純に保つ。
 
 #### 3.2. `ClusterStaticEntry`（atelier の bot）
@@ -282,16 +284,17 @@ AI エージェントは SOPS 操作禁止ルールに従い、CA 秘密鍵の�
 3. **なぜ稼働時に二重検証（`sshpop`: SSH Proof of Possession）になるのか**:
    - `atelier-cert.pub` は公開証明書であり git 上に置かれているため、証明書ファイルを提示しただけでは「本物の `atelier` である」証明にならない（第三者が証明書を複製して提示できる）。
    - そのため稼働時の `sshpop` では、① `spire-server` が `/etc/spire/ssh/ssh-ca.pub`（CA 公開鍵）で `atelier-cert.pub` の CA 署名を検証し、証明書内の先頭 principal（`atelier`）をそのまま `.Hostname` として Agent ID（`spiffe://nuage/spire/agent/sshpop/atelier`）を決定する（**「CA が認めた `atelier` 名義の公開鍵である」** 確認）と同時に、② `spire-server` が発行したランダムなチャレンジに対し `spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）で読み込んだ `/var/lib/nix-provisioning/ssh_host_ed25519_key`（既存ホスト秘密鍵）で署名して返信し、`spire-server` が証明書内の公開鍵で署名を検証する（**「対応する秘密鍵を現に保持している本物である」** 確認）。サーバー側は期待ホスト名との照合を行わないため、CA が誤った principal に署名しないことが安全上の前提となる。
-   - この二重検証により、CA 秘密鍵を `spire-server` や `atelier` へ配ることなく「認証局が認めた正当な `atelier` クライアントである」ことが証明される。
+   - この二重検証により、SSH CA 秘密鍵を `spire-server` や `atelier` へ配ることなく「認証局が認めた正当な `atelier` クライアントである」ことが証明される（なお、SPIRE ルート CA の秘密鍵は `UpstreamAuthority "disk"` として `spire-server` のみに配置し、SSH CA 秘密鍵とは目的と配置先を分離する）。
 
-##### 4 種類の鍵・証明書・トークンの対比
+##### 5 種類の鍵・証明書・トークンの対比
 
 | 種別 | 変更の有無 | 役割 | 置き場所（Git / SOPS / 稼働環境） | 誰が持つか（署名・参照・保持主体） |
 | :--- | :--- | :--- | :--- | :--- |
-| **① SSH CA 鍵ペア** | 新規（親玉） | ホスト証明書へ署名する認証局（秘密鍵）と、その署名を検証する公開鍵（公開鍵） | 秘密鍵: `terraform/pve/hosts-secrets/ssh-ca.yaml`（SOPS、`*admin_key` と `*master_key` のみ復号可）<br/>公開鍵: `.ssh/ssh-ca.pub`、`manifests/apps/spire/base/ssh-ca.pub`（git 管理）→ ConfigMap `spire-ssh-ca` 経由で `spire-server` の `/etc/spire/ssh/ssh-ca.pub` にマウント | 秘密鍵は人間がホスト証明書へ署名するときだけ一時復号して使う（k8s や `atelier` には置かない）。公開鍵は `spire-server` が参照し、ホスト証明書の検証に使う。 |
-| **② `atelier` 既存ホスト鍵ペア** | 不変 | `sshd`・`sops-nix`（Age 鍵兼用）および `sshpop` チャレンジ署名用の本体鍵ペア | 秘密鍵: `terraform/pve/hosts-secrets/host-keys.yaml`（SOPS）→ Terraform cloud-config が `/var/lib/nix-provisioning/ssh_host_ed25519_key`（`0600 root:root`）に配置<br/>公開鍵: `.ssh/known_hosts`（git 管理） | 秘密鍵は `sshd`・`sops-nix` が利用するほか、`spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）経由で読み、チャレンジ署名に使う。公開鍵は SSH 接続先検証および `--sign-only` 時の署名対象入力として読む。 |
-| **③ `atelier` ホスト証明書 `atelier-cert.pub`** | 新規発行（① の秘密鍵で ② の公開鍵に署名） | CA が `atelier` の既存公開鍵を保証する公開証明書 | `.ssh/certs/atelier-cert.pub` および `nix/hosts/atelier/atelier-cert.pub`（平文で git 管理）→ NixOS 設定で `atelier` の `/etc/spire/atelier-cert.pub` に配置 | `spire-agent` が保持し、`sshpop` 開始時に `spire-server` へ提示する（公開情報だが、`spire-server` にとっては CA の保証付き名札となる）。 |
-| **④ JWT-SVID** | 5 分寿命（自動更新） | `atelier` bot が `monitoring-pwa-backend` へ提示する短寿命の認証トークン | `atelier` の `/run/monitoring-bot-token/monitoring-pwa.jwt`（メモリ上の tmpfs `/run`、権限 `0640`、所有者 `monitoring-bot-token:monitoring-bot-token`） | `spire-server` が発行し、`spiffe-helper`（`spiffe-helper-monitoring-bot-token` サービス、`monitoring-bot-token` ユーザー）が Workload API 経由で取得・アトミック書き出しする。`bot`（`nixos` ユーザー、`monitoring-bot-token` グループ所属）が呼び出しごとに読んで送信し、`monitoring-pwa-backend` が検証する。 |
+| **① SPIRE ルート CA 鍵ペア** | 新規（SPIRE の信頼の基点） | `spire-server` が起動時に生成する中間 CA へ署名するルート認証局（秘密鍵）と、その署名を検証するルート証明書（公開情報） | 秘密鍵: `nuage-cluster` の `manifests/` 配下の SOPS ファイル（`*admin_key`・`*master_key`・`*argocd_key` が復号可）→ Argo CD（KSOPS 等）が k8s Secret として展開し、`spire-server` の `UpstreamAuthority "disk"` にマウント<br/>ルート証明書: git 管理 → `spire-server` および `atelier` の `trust_bundle_path` に配置（細部は `nuage-cluster` の実装に従う） | 秘密鍵は `spire-server` のみが保持し、中間 CA 署名に使う（Secret を読める RBAC は最小限に絞る）。ルート証明書は `atelier` の `spire-agent` 等が参照し、Server 証明書（中間 CA）の検証に使う。 |
+| **② SSH CA 鍵ペア** | 新規（`sshpop` 親玉） | ホスト証明書へ署名する認証局（秘密鍵）と、その署名を検証する公開鍵（公開鍵） | 秘密鍵: `terraform/pve/hosts-secrets/ssh-ca.yaml`（SOPS、`*admin_key` と `*master_key` のみ復号可）<br/>公開鍵: `.ssh/ssh-ca.pub`、`manifests/apps/spire/base/ssh-ca.pub`（git 管理）→ ConfigMap `spire-ssh-ca` 経由で `spire-server` の `/etc/spire/ssh/ssh-ca.pub` にマウント | 秘密鍵は人間がホスト証明書へ署名するときだけ一時復号して使う（k8s や `atelier` には置かない）。公開鍵は `spire-server` が参照し、ホスト証明書の検証に使う。 |
+| **③ `atelier` 既存ホスト鍵ペア** | 不変 | `sshd`・`sops-nix`（Age 鍵兼用）および `sshpop` チャレンジ署名用の本体鍵ペア | 秘密鍵: `terraform/pve/hosts-secrets/host-keys.yaml`（SOPS）→ Terraform cloud-config が `/var/lib/nix-provisioning/ssh_host_ed25519_key`（`0600 root:root`）に配置<br/>公開鍵: `.ssh/known_hosts`（git 管理） | 秘密鍵は `sshd`・`sops-nix` が利用するほか、`spire-agent` が systemd `LoadCredential`（`$CREDENTIALS_DIRECTORY/ssh_host_ed25519_key`）経由で読み、チャレンジ署名に使う。公開鍵は SSH 接続先検証および `--sign-only` 時の署名対象入力として読む。 |
+| **④ `atelier` ホスト証明書 `atelier-cert.pub`** | 新規発行（② の秘密鍵で ③ の公開鍵に署名） | SSH CA が `atelier` の既存公開鍵を保証する公開証明書 | `.ssh/certs/atelier-cert.pub` および `nix/hosts/atelier/atelier-cert.pub`（平文で git 管理）→ NixOS 設定で `atelier` の `/etc/spire/atelier-cert.pub` に配置 | `spire-agent` が保持し、`sshpop` 開始時に `spire-server` へ提示する（公開情報だが、`spire-server` にとっては CA の保証付き名札となる）。 |
+| **⑤ JWT-SVID** | 5 分寿命（自動更新） | `atelier` bot が `monitoring-pwa-backend` へ提示する短寿命の認証トークン | `atelier` の `/run/monitoring-bot-token/monitoring-pwa.jwt`（メモリ上の tmpfs `/run`、権限 `0640`、所有者 `monitoring-bot-token:monitoring-bot-token`） | `spire-server` が発行し、`spiffe-helper`（`spiffe-helper-monitoring-bot-token` サービス、`monitoring-bot-token` ユーザー）が Workload API 経由で取得・アトミック書き出しする。`bot`（`nixos` ユーザー、`monitoring-bot-token` グループ所属）が呼び出しごとに読んで送信し、`monitoring-pwa-backend` が検証する。 |
 
 ##### 統合シーケンス図（事前準備 → `sshpop` 二重検証 → JWT-SVID 発行・API 検証）
 
@@ -305,16 +308,19 @@ sequenceDiagram
     participant Server as k8s<br/>spire-server
     participant PWA as k8s<br/>monitoring-pwa
 
-    Note over Human,PWA: フェーズ 1: 事前準備（CA 生成・既存鍵への署名・配布）
-    Human->>Git: CA 鍵生成（秘密鍵は SOPS）と<br/>CA 公開鍵を配置
-    Git-->>Server: Argo CD 経由で<br/>CA 公開鍵をマウント
+    Note over Human,PWA: フェーズ 1: 事前準備（ルート CA・SSH CA 生成・既存鍵への署名・配布）
+    Human->>Git: SPIRE ルート CA 生成<br/>（秘密鍵は SOPS、ルート証明書は git）
+    Git-->>Server: Argo CD (KSOPS) 経由で<br/>ルート CA 秘密鍵・証明書をマウント
+    Git-->>Agent: NixOS 反映でルート証明書を<br/>trust_bundle_path に配置
+    Human->>Git: SSH CA 鍵生成（秘密鍵は SOPS）と<br/>SSH CA 公開鍵を配置
+    Git-->>Server: Argo CD 経由で<br/>SSH CA 公開鍵をマウント
     Human->>Git: --sign-only で既存鍵に署名<br/>atelier-cert.pub のみ追加<br/>（既存鍵・known_hosts は不変）
     Git-->>Agent: NixOS 反映で<br/>証明書ファイルを配置
 
-    Note over Human,PWA: フェーズ 2: 稼働時 sshpop ノード認証（二重検証）
+    Note over Human,PWA: フェーズ 2: 稼働時 sshpop ノード認証（TLS 検証＋二重検証）
     Agent->>Agent: LoadCredential で<br/>既存ホスト秘密鍵を読込
-    Agent->>Server: spire.wpcapp.net へ<br/>TLS passthrough 接続し<br/>atelier-cert.pub を提示
-    Server->>Server: [検証 1] CA 公開鍵で署名を検証<br/>先頭 principal から Agent ID 決定
+    Agent->>Server: spire.wpcapp.net へ TLS passthrough 接続<br/>trust_bundle_path のルート証明書で<br/>Server 中間 CA を検証し atelier-cert.pub を提示
+    Server->>Server: [検証 1] SSH CA 公開鍵で署名を検証<br/>先頭 principal から Agent ID 決定
     Server-->>Agent: ランダムなチャレンジ返却
     Agent->>Agent: 既存ホスト秘密鍵で署名
     Agent->>Server: チャレンジ署名を返信
@@ -629,7 +635,8 @@ atelier の bot と preview の `echo-bot` は、送り側の接続設定を以�
 AI は SOPS 操作および本番反映を行わない。以下は人間が実行する手順である。
 
 1. **SPIRE ルート CA の生成と SOPS 格納（初回のみ）**:
-   - 長寿命の自己署名ルート CA を 1 つ作成し、秘密鍵を SOPS で暗号化して格納、ルート証明書（公開情報）を git に配置する（SSH CA と同じ作法であり、スクリプト名・SOPS ファイルパス・ルート証明書パス・有効期間等の細部は `nuage-cluster` の実装に従う）。
+   - 長寿命の自己署名ルート CA を 1 つ作成し、秘密鍵を SOPS で暗号化して格納、ルート証明書（公開情報）を git に配置する。
+   - SSH CA（`terraform/pve/hosts-secrets/ssh-ca.yaml`）は `*admin_key` と `*master_key` のみが復号でき Argo CD には開かせないのに対し、SPIRE ルート CA の秘密鍵は `spire-server` が利用する k8s Secret として Argo CD（KSOPS 等）が復号・展開する必要がある。そのため `.sops.yaml` の `creation_rules` に `*argocd_key` を含め、`manifests/` 配下（例: `manifests/apps/spire/overlays/prod/` 等）に配置する（スクリプト名・SOPS ファイルパス・ルート証明書パス・有効期間等の細部は `nuage-cluster` の実装に従う）。
    - `nuage-cluster` に用意されたルート CA 生成スクリプトを人間が実行し、生成された SOPS ファイルおよびルート証明書をコミット・push する。
 2. **SSH CA 秘密鍵の生成と SOPS 格納（初回のみ）**:
    - `nuage-cluster/.sops.yaml` の `creation_rules` に `terraform/pve/hosts-secrets/ssh-ca\.yaml$`（受信者は `*admin_key` と `*master_key` のみ）を追加する。
@@ -675,7 +682,7 @@ AI は SOPS 操作および本番反映を行わない。以下は人間が実�
    - **失敗時の切り分け・代替案**: だめなら Cilium Gateway API の `TLSRoute` を試す。それも不可なら人間に戻す（SPIRE Server の NixOS LXC 配置へ切り替え）。
 2. **ステートレス Server 再起動時の CA 追従**:
    - **確認方法**: 接続済みの状態で `spire-server` Pod を削除・再起動して中間 CA 鍵・JWT-SVID 署名鍵・SQLite を作り直し、① k8s `spire-agent` および ② `trust_bundle_path` を持つ atelier `spire-agent` がともにルート CA の下の新しい中間 CA を受け入れて再接続できること、③ `spiffe-oidc-discovery-provider` の JWKS（`/keys`）が新しい署名鍵へ自動追従し、古い `kid` ではない新 JWT-SVID を `monitoring-pwa` が検証できることを確認する。
-   - **失敗時の対処**: Agent が再接続に失敗する場合は、`spire-server` の `UpstreamAuthority "disk"` がルート CA で中間 CA を正しく署名しているか、および Agent の `trust_bundle_path` に同一のルート証明書が配置されているかを確認する。
+   - **失敗時の対処**: Agent が再接続に失敗する場合は、`spire-server` の `UpstreamAuthority "disk"` がルート CA で中間 CA を正しく署名しているか、および Agent の `trust_bundle_path` に同一のルート証明書が配置されているかを確認する。あわせて、Server 再起動後に古い SVID のまま `PermissionDenied` を受け続けていないか確認し、Agent 側の `data_dir` を揮発領域（`/run/spire/agent` 等）にして自動再起動（または `ExecStartPre` での初期化）により再アテストできるようになっているか確かめる。
 3. **PSA `baseline` 環境における `csi.spiffe.io` インラインボリューム**:
    - **確認方法**: `nuage-monitoring-stack` の PR preview 環境（`pod-security.kubernetes.io/enforce: baseline`）で `csi.spiffe.io` ボリュームを持つ `echo-bot` Pod（`spiffe-helper` サイドカー）が Admission 拒否されず起動し、ソケット通信して `emptyDir` に JWT ファイルを書き込めるか確認する。
 4. **Socket Mode・JWT ファイル更新・環境別 `aud`・`chat.update` の実動作確認**:
