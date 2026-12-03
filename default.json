@@ -1,0 +1,37 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "timezone": "Asia/Tokyo",
+  "schedule": ["before 9am on monday"],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "enabledManagers": [
+    "dockerfile",
+    "kubernetes",
+    "helmv3",
+    "kustomize",
+    "custom.regex"
+  ],
+  "prConcurrentLimit": 1,
+  "separateMajorMinor": false,
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "matchPackageNames": ["*"],
+      "groupName": "weekly-containers-and-charts",
+      "groupSlug": "weekly-containers"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/\\.ya?ml$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s+datasource=(?<datasource>[a-zA-Z0-9-._]+?)\\s+depName=(?<depName>[^\\s]+?)(?:\\s+(?:(?:lookupName|packageName)=(?<packageName>[^\\s]+?)|versioning=(?<versioning>[^\\s]+?)|extractVersion=(?<extractVersion>[^\\s]+?)|registryUrl=(?<registryUrl>[^\\s]+?)))*[ \\t]*\\r?\\n(?:[ \\t]*#[^\\r\\n]*\\r?\\n)*(?:[ \\t]*(?:image|registry|repository|pullPolicy|imagePullPolicy|digest)\\s*:[^\\r\\n]*\\r?\\n)*[ \\t]*(?:[a-zA-Z0-9_.-]*(?:[Tt]ag|[Vv]ersion)|targetRevision)\\s*:\\s*[\"']?(?<currentValue>[^'\"\\s@#]+)(?:@(?<currentDigest>sha256:[a-fA-F0-9]+))?[\"']?(?:[ \\t]*(?:#[^\\r\\n]*)?)(?:\\r?\\n|$)"
+      ]
+    }
+  ]
+}
