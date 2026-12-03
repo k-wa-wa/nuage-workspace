@@ -40,4 +40,4 @@ Helm values や Kustomize の `valuesInline` など、`kubernetes` / `kustomize`
         tag: "1.31.10-alpine-slim"
 ```
 
-コメントは `tag:` 等の直前だけでなく、`image:` や `registry:` / `repository:` の直前に置いてもマッチする。オプションで `packageName=`（または `lookupName=`）、`versioning=`、`extractVersion=`、`registryUrl=` を併用できる。
+コメントは `tag:` 等の直前だけでなく、`image:` や `registry:` / `repository:` の直前に置いてもマッチする。オプションは `packageName=`（または `lookupName=`）・`versioning=`・`extractVersion=`・`registryUrl=` の順で併用できる。

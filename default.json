@@ -30,7 +30,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/\\.ya?ml$/"],
       "matchStrings": [
-        "#\\s*renovate:\\s+datasource=(?<datasource>[a-zA-Z0-9-._]+?)\\s+depName=(?<depName>[^\\s]+?)(?:\\s+(?:(?:lookupName|packageName)=(?<packageName>[^\\s]+?)|versioning=(?<versioning>[^\\s]+?)|extractVersion=(?<extractVersion>[^\\s]+?)|registryUrl=(?<registryUrl>[^\\s]+?)))*[ \\t]*\\r?\\n(?:[ \\t]*#[^\\r\\n]*\\r?\\n)*(?:[ \\t]*(?:image|registry|repository|pullPolicy|imagePullPolicy|digest)\\s*:[^\\r\\n]*\\r?\\n)*[ \\t]*(?:[a-zA-Z0-9_.-]*(?:[Tt]ag|[Vv]ersion)|targetRevision)\\s*:\\s*[\"']?(?<currentValue>[^'\"\\s@#]+)(?:@(?<currentDigest>sha256:[a-fA-F0-9]+))?[\"']?(?:[ \\t]*(?:#[^\\r\\n]*)?)(?:\\r?\\n|$)"
+        "#\\s*renovate:\\s+datasource=(?<datasource>[a-zA-Z0-9-._]+?)\\s+depName=(?<depName>[^\\s]+?)(?:\\s+(?:lookupName|packageName)=(?<packageName>[^\\s]+?))?(?:\\s+versioning=(?<versioning>[^\\s]+?))?(?:\\s+extractVersion=(?<extractVersion>[^\\s]+?))?(?:\\s+registryUrl=(?<registryUrl>[^\\s]+?))?[ \\t]*\\r?\\n(?:[ \\t]*(?:#[^\\r\\n]*|(?:image|registry|repository|pullPolicy|imagePullPolicy|digest)\\s*:[^\\r\\n]*)\\r?\\n)*[ \\t]*(?:[a-zA-Z0-9_.-]*(?:[Tt]ag|[Vv]ersion)|targetRevision)\\s*:\\s*[\"']?(?<currentValue>[^'\"\\s@#]+)(?:@(?<currentDigest>sha256:[a-fA-F0-9]+))?[\"']?(?:[ \\t]*(?:#[^\\r\\n]*)?)(?:\\r?\\n|$)"
       ]
     }
   ]
