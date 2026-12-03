@@ -22,30 +22,51 @@ SSVC 評価で検出された脆弱性および未登録資産を調査し、複
 
 #### 最新の `eval_done` と対象 `ssvc_finding` を取得するコマンド例
 
+評価の取りこぼし（CronJob 停止等）と「指摘ゼロ」を切り分けるため、先に直近 36 時間以内の `eval_done` の有無・件数サマリと API ステータスを確認し、そのうえで `sort by (...)` を付けた `ssvc_finding` を取得する（単一リクエストで両方取得する例）。
+
 ```bash
-curl -sS -X POST 'https://monitoring.wpcapp.net/grafana/api/ds/query' \
+curl -fsS -X POST 'https://monitoring.wpcapp.net/grafana/api/ds/query' \
   -H 'Content-Type: application/json' \
   -d '{
-    "queries": [{
-      "refId": "A",
-      "datasource": {"type": "victoriametrics-logs-datasource", "uid": "VictoriaLogs"},
-      "expr": "kubernetes.pod_namespace:=\"ssvc\" event:=\"ssvc_finding\" (exploitation:=\"active\" OR decision:=\"immediate\" OR decision:=\"unregistered\") run_id:in(_time:36h kubernetes.pod_namespace:=\"ssvc\" event:=\"eval_done\" | sort by (_time desc) | limit 1 | keep run_id) | fields source, target, container, cve_id, pkg_name, installed_version, fixed_version, decision, exploitation, exploitation_source, exposure, human_impact, epss | limit 200",
-      "queryType": "instant"
-    }],
+    "queries": [
+      {
+        "refId": "eval_done",
+        "datasource": {"type": "victoriametrics-logs-datasource", "uid": "VictoriaLogs"},
+        "expr": "kubernetes.pod_namespace:=\"ssvc\" event:=\"eval_done\" | sort by (_time desc) | limit 1",
+        "queryType": "instant"
+      },
+      {
+        "refId": "findings",
+        "datasource": {"type": "victoriametrics-logs-datasource", "uid": "VictoriaLogs"},
+        "expr": "kubernetes.pod_namespace:=\"ssvc\" event:=\"ssvc_finding\" (exploitation:=\"active\" OR decision:=\"immediate\" OR decision:=\"unregistered\") run_id:in(_time:36h kubernetes.pod_namespace:=\"ssvc\" event:=\"eval_done\" | sort by (_time desc) | limit 1 | keep run_id) | format \"7\" as _dec_rank | format if (decision:=\"immediate\") \"1\" as _dec_rank | format if (decision:=\"out-of-cycle\") \"2\" as _dec_rank | format if (decision:=\"scheduled\") \"3\" as _dec_rank | format if (decision:=\"defer\") \"4\" as _dec_rank | format if (decision:=\"unknown\") \"5\" as _dec_rank | format if (decision:=\"unregistered\") \"6\" as _dec_rank | fields source, target, container, cve_id, pkg_name, installed_version, fixed_version, decision, exploitation, exploitation_source, exposure, human_impact, epss, _dec_rank | sort by (_dec_rank asc, epss desc, target asc, cve_id asc) | delete _dec_rank | limit 500",
+        "queryType": "instant"
+      }
+    ],
     "from": "now-36h",
     "to": "now"
   }' | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-frame = data["results"]["A"]["frames"][0]
-fields = [f["name"] for f in frame["schema"]["fields"]]
-labels_idx = fields.index("labels")
-for row in frame["data"]["values"][labels_idx]:
+for key in ("eval_done", "findings"):
+    res = data.get("results", {}).get(key, {})
+    if res.get("status", 200) != 200 or res.get("error"):
+        raise SystemExit(f"query {key} failed: {res}")
+eval_frames = data["results"]["eval_done"].get("frames") or []
+if not eval_frames or not eval_frames[0]["data"]["values"][0]:
+    raise SystemExit("直近 36 時間に eval_done が無い（CronJob 停止の可能性。SSVC: Last Success Age を確認する）")
+ef = eval_frames[0]
+etime = ef["data"]["values"][[f["name"] for f in ef["schema"]["fields"]].index("Time")][0]
+elabels = ef["data"]["values"][[f["name"] for f in ef["schema"]["fields"]].index("labels")][0]
+print("eval_done:", etime, json.dumps({k: v for k, v in elabels.items() if k in ("run_id", "active_exploitation", "unregistered_targets") or k.startswith("counts_by_decision.")}, ensure_ascii=False))
+ff = (data["results"]["findings"].get("frames") or [None])[0]
+rows = ff["data"]["values"][[f["name"] for f in ff["schema"]["fields"]].index("labels")] if ff and ff["data"]["values"] else []
+print("findings_count:", len(rows))
+for row in rows:
     print(json.dumps(row, ensure_ascii=False))
 '
 ```
 
-件数サマリだけを確認したい場合は `expr` を `kubernetes.pod_namespace:="ssvc" event:="eval_done" | sort by (_time desc) | limit 1` にする。`out-of-cycle` や `unknown` を追う場合は括弧内のフィルタ条件を差し替える。
+`out-of-cycle` や `unknown` を追う場合は `findings` の括弧内フィルタを差し替える。出力件数が `limit 500` に達した場合は、`eval_done` の `counts_by_decision.*` と突き合わせて取りこぼしがないか確認し、`source`・`target` 等で絞り込むか `limit` を引き上げる（件数サマリだけを確認したい場合は `eval_done` クエリのみ実行する）。
 
 ### 1.2 稼働中の実イメージとリポジトリ横断の洗い出し
 
@@ -59,9 +80,19 @@ SSVC 指摘の `target`（`<namespace>/<workload>` やリポジトリ名）だ�
      ((.spec.containers // [])[] | "\($ns)\t\($pod)\t\(.name)\t\(.image)")
    '
    ```
-2. **ローカルの全リポジトリを横断検索する**:
+2. **ローカルの全リポジトリを最新化したうえで横断検索する**:
+   - 未取得リポジトリがある場合は `AGENTS.md` §1 に従い `ghq get k-wa-wa/<repo>`（または `orca-get k-wa-wa/<repo>`）で取得する。
+   - 既存 clone が古い場合があるため、検索前に `git fetch` で `origin` の既定ブランチとの差分を確認し、最新化したうえで検索する（`.github/workflows/` や `.agents/` も対象にするため `--hidden --glob '!.git'` を付ける）。
    ```bash
-   rg -n '<イメージ名またはパッケージ名>' ~/ghq/github.com/k-wa-wa/
+   for d in ~/ghq/github.com/k-wa-wa/*; do
+     [ -d "$d/.git" ] || continue
+     git -C "$d" fetch --quiet origin
+     def=$(git -C "$d" symbolic-ref -q --short refs/remotes/origin/HEAD || echo "origin/master")
+     if git -C "$d" rev-parse --verify --quiet "$def" >/dev/null; then
+       echo "$(basename "$d") ($def): $(git -C "$d" rev-list --left-right --count "HEAD...$def")"
+     fi
+   done
+   rg -n --hidden --glob '!.git' '<イメージ名またはパッケージ名>' ~/ghq/github.com/k-wa-wa/
    ```
 3. **未デプロイ・退役ディレクトリの切り分け**:
    - `~/ghq/github.com/k-wa-wa/nuage-cluster/docs/playbooks-old` などの退役ドキュメントや、Argo CD の Application / ApplicationSet から参照されていない未デプロイ資材を稼働対象と混同しない。
@@ -192,8 +223,9 @@ orca worktree create \
 すべての PR が揃ったら、ユーザーにマージ順と本番反映経路を案内する（PR のマージおよび既定ブランチへの push は人間が行う）。
 
 - **依存順の明示**:
-  - 共通プリセット（`nuage-workspace`）やアプリケーション本体の変更（`pechka`, `bare-web-proxy` 等）が先行し、それを参照するマニフェスト・`flake.lock` 更新（`nuage-cluster`）を後続にするなど、マージ順を明記する。
+  - ライブラリの修正は「上流リポジトリのリリース（例: `nuage-ui` のリリース）→ 利用側のバージョン更新（例: `nuage-monitoring-stack/monitoring-pwa/frontend/package.json` の `@nuage/ui` 更新）」の順に進める。
+  - reusable workflow（`nuage-workspace` の `.github/workflows/`）やアプリケーション本体の変更（`pechka`, `bare-web-proxy` 等）、flake input 対象リポジトリの変更を先行させ、それを参照するマニフェスト・`flake.lock` 更新（`nuage-cluster`）を後続にするなど、マージ順を明記する。
 - **マージ後の反映経路**:
   - **k8s マニフェスト / 各アプリ `k8s/`**: `master` へマージ後、Argo CD が自動同期する。
   - **SSVC 評価結果（`assets.yaml` / `overrides.yaml` 含む）**: 翌日の CronJob（毎日 日本時間 5:00、`nuage-monitoring-stack/k8s/ssvc/cronjob.yaml`）で再評価される。即時確認したい場合は手動 Job 実行コマンド（`kubectl -n ssvc create job --from=cronjob/ssvc ssvc-manual-$(date +%s)`）を案内する。
-  - **NixOS ホスト（flake input 変更を含む）**: `nuage-cluster` で `nix flake update <input> --flake ./nix` を実行して `master` へ入れたうえで、対象ホストごとに `ssh <host> 'sudo systemctl start nixos-upgrade; journalctl -u nixos-upgrade -n 20 --no-pager -o cat'` の実行コマンドを案内する。
+  - **NixOS ホスト（flake input 変更を含む）**: `~/ghq/github.com/k-wa-wa/nuage-cluster/AGENTS.md` の「適用経路」に従う。`nuage-cluster` で `nix flake update <input> --flake ./nix` を実行して `master` へ入れたうえで、対象ホストごとに `ssh <host> 'sudo systemctl start nixos-upgrade; journalctl -u nixos-upgrade -n 20 --no-pager -o cat'` を案内する。`swfs-cluster`・`pg-cluster`・`lb` のように複数台で動くものは quorum を保つため 1 台ずつ前のホストの成功を確かめてから次へ進む順序とし、あわせて反映後に効いたことを確かめるコマンド（ユニットの状態や設定ファイルの中身等）も続けて示す。
