@@ -39,7 +39,7 @@ Nuage 全体の暗号利用箇所を 18 項目に分類し、現状・要否・�
 | # | 対象 | 利用箇所 | 現状の暗号方式・確認済みバージョン | 要否 | 可否 | 理由・ブロッカー・緩和策 |
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | **SOPS マスター鍵・Argo CD 鍵**<br/>(`*admin_key`, `*master_key`, `*argocd_key`) | `nuage-cluster/.sops.yaml`<br/>`pechka/.sops.yaml`<br/>`nuage-monitoring-stack/.sops.yaml`<br/>`nuage-honeytrap/.sops.yaml` | X25519 (`age1...`)<br/>手元 `age v1.3.2` / `sops 3.13.3` | **要**<br/>（最優先） | **一部可**<br/>（周辺更新要） | Git 上の暗号文に対する HNDL リスクがある。`nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin` が `v1.18.1`（2024-06）固定であり `AGE-SECRET-KEY-PQ-1...` 未対応の可能性が高い。`carlpett/sops`（`1.4.1`, `nuage-cluster/terraform/root.hcl`）も検証要。移行後は過去コミットの暗号文保護のため中身の全シークレット値のローテーションが必要。 |
-| 2 | **NixOS 各ホスト用 Age 鍵**<br/>(`*lb_1`〜`*atelier` 12 ホスト分) | `nuage-cluster/.sops.yaml`<br/>`nuage-cluster/nix/hosts/base-lxc/configuration.nix`<br/>`nuage-cluster/nix/hosts/atelier/configuration.nix`<br/>`nuage-cluster/scripts/gen-host-keys.sh` | Ed25519 SSH ホスト鍵を `ssh-to-age` で X25519 変換<br/>`sops-nix` 2024-11 コミット固定 (`nuage-cluster/nix/flake.nix`) | **要**<br/>（1 とセット） | **不可**<br/>（方式変更要） | 1 受信者でも X25519 が残るとデータ鍵が復号される。`ssh-to-age` は PQ 鍵を導出できないため、SSH 鍵流用を廃止してホストごとに `age-keygen -pq` 鍵を配布する方式変更と、`sops-nix`（`3433ea14fbd9e6671d0ff0dd45ed15ee4c156ffa` 固定）の更新が必須。 |
+| 2 | **NixOS 各ホスト用 Age 鍵**<br/>(`*lb_1`〜`*atelier` 12 ホスト分) | `nuage-cluster/.sops.yaml`<br/>`nuage-cluster/nix/hosts/base-lxc/configuration.nix`<br/>`nuage-cluster/nix/hosts/atelier/configuration.nix`<br/>`nuage-cluster/scripts/gen-host-keys.sh` | Ed25519 SSH ホスト鍵を `ssh-to-age` で X25519 変換<br/>`sops-nix` 2024-11 コミット固定 (`nuage-cluster/nix/flake.nix`) | **要**<br/>（1 とセット） | **不可**<br/>（方式変更要） | ファイルごとに受信者のうち最も弱い鍵で安全性が決まるため、当該ホストの鍵（または共通鍵）が X25519 のまま残るとそのファイルのデータ鍵が復号される。`ssh-to-age` は PQ 鍵を導出できないため、SSH 鍵流用を廃止してホストごとに `age-keygen -pq` 鍵を配布する方式変更と、`sops-nix`（`3433ea14fbd9e6671d0ff0dd45ed15ee4c156ffa` 固定）の更新が必須。 |
 | 3 | **SSH 鍵交換 (KEX)**<br/>（Mac / atelier ↔ NixOS / Proxmox） | `nuage-cluster/.ssh/ssh_config`<br/>`nuage-cluster/nix/modules/common.nix`<br/>`nuage-cluster/terraform/root.hcl`<br/>`nuage-cluster/terraform/pve/hosts-secrets/modules/secrets/main.tf` | `OpenSSH_10.5p1` (NixOS 26.05)<br/>PVE / Terraform `bpg/proxmox` (`0.111.0`) | **要** | **可**<br/>（即時） | 通信盗聴・プロビジョニング秘密注入の保護が必要。NixOS 26.05 同士は `mlkem768x25519-sha256` に対応済みで設定により優先・強制可能。Proxmox VE は PVE 9 (Debian 13) なら `mlkem768`、PVE 8 なら `sntrup761` まで（実機版確認要）。Terraform provisioner の Go SSH クライアントは版依存。 |
 | 4 | **SSH 認証鍵・ホスト鍵・SSH CA** | `nuage-cluster/scripts/gen-host-keys.sh`<br/>`nuage-cluster/scripts/gen-login-key.sh`<br/>`nuage-cluster/scripts/gen-atelier-agent-key.sh`<br/>`nuage-cluster/nix/modules/bootstrap.nix`<br/>`nuage-cluster/nix/modules/agent-user.nix`<br/>`nuage-cluster/.ssh/ssh-ca.pub` | すべて `ssh-ed25519` | **要** | **一部可**<br/>（時期尚早） | ホストなりすまし・不正ログイン・SPIRE `sshpop` 用証明書偽造の防止。OpenSSH `10.5p1` に実験的 `ssh-mldsa44-ed25519@openssh.com`（および `-cert-v01@openssh.com`）があるが（10.6 で正式化）、PVE・Terraform (`golang.org/x/crypto/ssh`)・SPIRE `sshpop` との互換リスクが大きく全面移行は時期尚早。 |
 | 5 | **SSH ハニーポット** | `nuage-honeytrap/internal/honeypot/ssh/server.go` | `crypto/ed25519` 一時鍵 | **不要** | — | 全ログインを拒否し攻撃を記録する囮のため保護対象が存在しない。 |
@@ -59,7 +59,7 @@ Nuage 全体の暗号利用箇所を 18 項目に分類し、現状・要否・�
 
 ### 補足: SOPS + age 移行（#1, #2）の制約
 
-- SOPS ファイルは `creation_rules` に列挙された**すべての受信者鍵**でデータ鍵を暗号化するため、12 ホストの鍵（#2）のうち 1 つでも X25519（`ssh-to-age` 由来）が残存すると耐量子安全性が成立しない。したがって #1 と #2 は一体で移行する必要がある。
+- `.sops.yaml` の `creation_rules` はファイルごとに受信者鍵の組を定義しており（各ホスト鍵は当該ホスト用のファイルにのみ含まれる）、**ファイルごとに受信者のうち最も弱い鍵で安全性が決まる**。したがって、あるファイルの受信者に X25519（`age1...` / `ssh-to-age` 由来）が 1 つでも残存するとそのファイルのデータ鍵が復号されるため、#1（共通鍵）と #2（各ホスト鍵）は一体で移行する必要がある。
 - また、過去の Git コミット履歴には旧鍵で暗号化された SOPS ファイルが残るため、鍵を `age1pq1...` へ切り替えただけでは HNDL 対策として不十分であり、移行完了後に SOPS 管理下のシークレット値そのものをローテーションする運用が必要になる。
 
 ---
@@ -72,7 +72,7 @@ PQC 移行を検討する以前に、そもそも通信が平文である箇所�
 
 | 対象 | 現状 | 定義箇所 | 備考・緩和状況 |
 | :--- | :--- | :--- | :--- |
-| PostgreSQL 接続 | `sslmode=disable`（アプリ側）および `pg_hba` の `md5` 認証 | `pechka/k8s/base/infra/configmap/configmap.yaml`<br/>`nuage-cluster/nix/hosts/postgres-cluster/patroni.nix` | 内部ネットワーク（`10.20.1.0/24` 等）前提。`scram-sha-256` + TLS（または SPIRE X.509-SVID mTLS）への移行対象。 |
+| PostgreSQL 接続 | `sslmode=disable`（アプリ側）および `pg_hba` の `md5` 認証 | `pechka/k8s/base/infra/configmap/configmap.yaml`<br/>`nuage-monitoring-stack/k8s/base/monitoring-pwa/monitoring-pwa.yaml`<br/>`nuage-cluster/nix/hosts/postgres-cluster/patroni.nix` | 内部ネットワーク（`10.20.1.0/24` 等）前提。`scram-sha-256` + TLS（または SPIRE X.509-SVID mTLS）への移行対象。 |
 | etcd (`pg-cluster` 内) | クラスタ内・クライアント通信が `http://` | `nuage-cluster/nix/hosts/postgres-cluster/etcd.nix` | Patroni 配下の内部専用通信だが平文。Peer / Client TLS 化の余地がある。 |
 | SeaweedFS (`swfs-cluster`) | S3 / filer / volume 間が HTTP（および平文 gRPC） | `nuage-cluster/nix/hosts/swfs-cluster/swfs.nix` | 内部 VLAN 上の通信。 |
 | `journald-upload` → `vmauth` | `http://10.20.1.20:8427/insert/journald` | `nuage-cluster/nix/modules/journald-upload.nix` | ログ転送が平文 HTTP。 |
@@ -145,7 +145,7 @@ flowchart LR
 - [ ] **#15 Talos / Kubernetes API TLS の KEM 実機確認**:
   - Control Plane (`6443`) / Talos API (`50000`) で `X25519MLKEM768` がネゴシエーションされるか確認する。
 - [ ] **前提課題の段階的是正**:
-  - `nuage-cluster/nix/hosts/postgres-cluster/patroni.nix` の `md5` → `scram-sha-256` 移行および `pechka` 等の `sslmode` 見直し。
+  - `nuage-cluster/nix/hosts/postgres-cluster/patroni.nix` の `md5` → `scram-sha-256` 移行および `pechka`（`pechka/k8s/base/infra/configmap/configmap.yaml`）・`monitoring-pwa`（`nuage-monitoring-stack/k8s/base/monitoring-pwa/monitoring-pwa.yaml`）の `sslmode` 見直し。
   - `nuage-cluster/terraform/root.hcl` の `insecure = true` や `pechka/batch/etl/cmd/extract.go` の TLS 検証スキップ解消。
   - 内部平文 HTTP/WS 経路（`etcd`, `swfs-cluster`, `journald-upload`, `orca`, `egress-gateway`）の優先度付き暗号化計画（Cilium 暗号化または SPIRE X.509-SVID mTLS）の策定。
 
