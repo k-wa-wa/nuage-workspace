@@ -93,7 +93,7 @@
 - [ ] **クレデンシャル棚卸し表の作成**
   - 各ホストの `secrets.env` や SOPS 管理シークレット、PAT、SOPS Age 鍵の所在と有効期限を 1 枚にまとめる。
 - [ ] **耐量子暗号（PQC）への段階的移行（[docs/post-quantum-migration.md](docs/post-quantum-migration.md)）**
-  - Tailscale v1.106+ アップデート済み前提で全 18 対象を棚卸し済み。Phase 1（最優先: 公開リポジトリ上の SOPS + `age1pq1...` 移行とシークレットローテーション／Private 分離検討）、Phase 2（低〜中優先: 閉域内 SSH KEX / Cilium Envoy / `cloudflared` / SPIRE `require_pq_kem` 等の KEM 整備と平文・TLS 検証スキップ・`md5` 是正）、Phase 3（署名 / PKI 系の上流対応監視）を順次進める。
+  - Tailscale v1.106+ アップデート済み前提で全 18 対象を棚卸し済み。Phase 1 の公開 4 リポジトリにおける SOPS 鍵・ツール・全暗号文の `age1pq1...` 移行は完了し、残りは Phase 1 のシークレット値ローテーション、Phase 2（閉域内 SSH KEX / Cilium Envoy / `cloudflared` / SPIRE `require_pq_kem` 等の KEM 整備と平文・TLS 検証スキップ・`md5` 是正）、Phase 3（署名 / PKI 系の上流対応監視）を順次進める。
 
 ---
 

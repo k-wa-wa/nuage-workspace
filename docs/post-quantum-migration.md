@@ -42,8 +42,8 @@ Nuage 全体の暗号利用箇所を 18 項目に分類し、現状・要否・�
 
 | # | 対象 | 利用箇所 | 現状の暗号方式・確認済みバージョン | 要否 | 可否 | 理由・ブロッカー・緩和策 |
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | **SOPS マスター鍵・Argo CD 鍵**<br/>(`*admin_key`, `*master_key`, `*argocd_key`) | `nuage-cluster/.sops.yaml`<br/>`pechka/.sops.yaml`<br/>`nuage-monitoring-stack/.sops.yaml`<br/>`nuage-honeytrap/.sops.yaml` | X25519 (`age1...`)<br/>手元 `age v1.3.2` / `sops 3.13.3` | **要**<br/>（最優先） | **一部可**<br/>（周辺更新要） | Git 上の暗号文に対する HNDL リスクがある。`nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin` が `v1.18.1`（2024-06）固定であり `AGE-SECRET-KEY-PQ-1...` 未対応の可能性が高い。`carlpett/sops`（`1.4.1`, `nuage-cluster/terraform/root.hcl`）も検証要。移行後は過去コミットの暗号文保護のため中身の全シークレット値のローテーションが必要。 |
-| 2 | **NixOS 各ホスト用 Age 鍵**<br/>(`*lb_1`〜`*atelier` 12 ホスト分) | `nuage-cluster/.sops.yaml`<br/>`nuage-cluster/nix/hosts/base-lxc/configuration.nix`<br/>`nuage-cluster/nix/hosts/atelier/configuration.nix`<br/>`nuage-cluster/scripts/gen-host-keys.sh` | Ed25519 SSH ホスト鍵を `ssh-to-age` で X25519 変換<br/>`sops-nix` 2024-11 コミット固定 (`nuage-cluster/nix/flake.nix`) | **要**<br/>（1 とセット） | **不可**<br/>（方式変更要） | ファイルごとに受信者のうち最も弱い鍵で安全性が決まるため、当該ホストの鍵（または共通鍵）が X25519 のまま残るとそのファイルのデータ鍵が復号される。`ssh-to-age` は PQ 鍵を導出できないため、SSH 鍵流用を廃止してホストごとに `age-keygen -pq` 鍵を配布する方式変更と、`sops-nix`（`3433ea14fbd9e6671d0ff0dd45ed15ee4c156ffa` 固定）の更新が必須。 |
+| 1 | **SOPS マスター鍵・Argo CD 鍵**<br/>(`*admin_key`, `*master_key`, `*argocd_key`) | `nuage-cluster/.sops.yaml`<br/>`pechka/.sops.yaml`<br/>`nuage-monitoring-stack/.sops.yaml`<br/>`nuage-honeytrap/.sops.yaml` | ハイブリッド PQ Age (`age1pq1...`) へ移行済み<br/>`age v1.3.2` / `sops 3.13.3` / `terragrunt v1.0.4` / `carlpett/sops 1.4.1` | **要**<br/>（最優先・残は中身更新） | **完了 (鍵・暗号文)**<br/>（値ローテーション待ち） | Argo CD は `sops` CLI + `yq` CMP へ置換済み（`k-wa-wa/nuage-cluster#187`）。公開 4 リポジトリの `.sops.yaml` と全 SOPS 暗号文を `age1pq1...` のみへ再暗号化し、Argo CD / Terraform / NixOS での復号を検証完了。過去コミットの暗号文保護のため、中身のシークレット値ローテーションが残る。 |
+| 2 | **NixOS 各ホスト用 Age 鍵**<br/>(`*lb_1`〜`*atelier` 12 ホスト分) | `nuage-cluster/.sops.yaml`<br/>`nuage-cluster/nix/modules/sops.nix`<br/>`nuage-cluster/scripts/gen-host-age-keys.sh`<br/>`nuage-cluster/terraform/pve/hosts-secrets/` | ハイブリッド PQ Age (`age1pq1...`) へ移行済み<br/>`sops-nix` 最新化済み (`d797e27`) | **要**<br/>（1 とセット・完了） | **完了** | `ssh-to-age` 依存（`ssh_host_ed25519_key` 流用）を廃止し、12 ホストへ `age-keygen -pq` 鍵（`sops-age-key.txt`）を配布、`sops.age.keyFile` 有効化と `sops.age.sshKeyPaths = lib.mkForce [ ]` による古典鍵フォールバック停止まで完了（`k-wa-wa/nuage-cluster#189`, `#191`, `#192`, `#194`, `#195`）。 |
 | 3 | **SSH 鍵交換 (KEX)**<br/>（Mac / atelier ↔ NixOS / Proxmox） | `nuage-cluster/.ssh/ssh_config`<br/>`nuage-cluster/nix/modules/common.nix`<br/>`nuage-cluster/terraform/root.hcl`<br/>`nuage-cluster/terraform/pve/hosts-secrets/modules/secrets/main.tf` | `OpenSSH_10.5p1` (NixOS 26.05)<br/>PVE / Terraform `bpg/proxmox` (`0.111.0`) | **要**<br/>（閉域のため低優先） | **可**<br/>（即時） | クローズドネットワーク内（LAN / SDN）の通信のため緊急度は低いが、NixOS 26.05 同士は `mlkem768x25519-sha256` に対応済みで設定により優先・強制可能。Proxmox VE は PVE 9 (Debian 13) なら `mlkem768`、PVE 8 なら `sntrup761` まで（実機版確認要）。Terraform provisioner の Go SSH クライアントは版依存。 |
 | 4 | **SSH 認証鍵・ホスト鍵・SSH CA** | `nuage-cluster/scripts/gen-host-keys.sh`<br/>`nuage-cluster/scripts/gen-login-key.sh`<br/>`nuage-cluster/scripts/gen-atelier-agent-key.sh`<br/>`nuage-cluster/nix/modules/bootstrap.nix`<br/>`nuage-cluster/nix/modules/agent-user.nix`<br/>`nuage-cluster/.ssh/ssh-ca.pub` | すべて `ssh-ed25519` | **要**<br/>（閉域のため低優先） | **一部可**<br/>（時期尚早） | ホストなりすまし・不正ログイン・SPIRE `sshpop` 用証明書偽造の防止。OpenSSH `10.5p1` に実験的 `ssh-mldsa44-ed25519@openssh.com`（および `-cert-v01@openssh.com`）があるが（10.6 で正式化）、PVE・Terraform (`golang.org/x/crypto/ssh`)・SPIRE `sshpop` との互換リスクが大きく全面移行は時期尚早。 |
 | 5 | **SSH ハニーポット** | `nuage-honeytrap/internal/honeypot/ssh/server.go` | `crypto/ed25519` 一時鍵 | **不要** | — | 全ログインを拒否し攻撃を記録する囮のため保護対象が存在しない。 |
@@ -136,17 +136,19 @@ flowchart LR
 
 ### Phase 1（最優先）: 公開リポジトリの SOPS + age 対策
 
-- [ ] **`sops-nix` の更新と PQ age 復号検証**:
-  - `nuage-cluster/nix/flake.nix` で固定している `sops-nix` コミットを更新し、`age1pq1...` / `AGE-SECRET-KEY-PQ-1...` を復号できるか検証する。
-- [ ] **Argo CD / Terraform 側復号ツールの対応検証または Private 分離検討**:
-  - `nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin`（`v1.18.1` 固定）が PQ 秘密鍵を扱えるか確認し、未対応なら代替（フォーク・自前ビルド・別プラグイン構成）を選定する。
-  - `nuage-cluster/terraform/root.hcl` の `carlpett/sops`（`1.4.1`）の対応状況を実機テストする。
-  - ツールチェーンの追従コストが高い場合や過去履歴の露出自体を断ちたい場合は、SOPS ファイル群を Private リポジトリへ分離する構成もあわせて検討する。
-- [ ] **#2 ホスト用 Age 鍵配布方式の変更**:
-  - `nuage-cluster/scripts/gen-host-keys.sh` 等における `ssh-to-age` 依存を廃止し、各ホスト（12 ホスト）へ `age-keygen -pq` で生成した PQ 鍵を安全にプロビジョニングする仕組みへ変更する。
-- [ ] **#1 マスター鍵・Argo CD 鍵の移行とシークレットローテーション**:
-  - 全対象リポジトリ（`nuage-cluster`, `pechka`, `nuage-monitoring-stack`, `nuage-honeytrap`）の `.sops.yaml` を `age1pq1...` 鍵へ切り替え、既存ファイルを再暗号化する。
-  - 過去 Git コミット履歴からの HNDL 対策として、再暗号化後に SOPS 内の全シークレット値（パスワード・API キー・秘密鍵・CA 鍵等）をローテーションする。
+- [x] **`sops-nix` の更新と PQ age 復号検証**:
+  - `nuage-cluster/nix/flake.nix` の `sops-nix` を `d797e27` へ更新し、全 12 ホストへ適用・復号確認を完了した（`k-wa-wa/nuage-cluster#189`）。
+- [x] **Argo CD / Terraform 側復号ツールの対応検証**:
+  - `nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin`（`v1.18.1`）を `sops v3.13.3` + `mikefarah/yq v4.53.2` + `sops-replace.sh` の CMP へ置換し、全 6 アプリで動作確認を完了した（`k-wa-wa/nuage-cluster#187`）。
+  - `nuage-cluster/terraform/root.hcl` の `terragrunt v1.0.4`（`sops_decrypt_file`）および `carlpett/sops`（`1.4.1`）が `AGE-SECRET-KEY-PQ-1...` を復号できることをダミー鍵テストおよび実機 `terragrunt plan` で確認した。
+- [x] **#2 ホスト用 Age 鍵配布方式の変更と有効化**:
+  - `scripts/gen-host-age-keys.sh` で 12 ホストへ `age-keygen -pq` 鍵（`sops-age-key.txt`）を配布し、`nix/modules/sops.nix` で `sops.age.keyFile` 有効化および `sops.age.sshKeyPaths = lib.mkForce [ ]` による古典鍵フォールバック停止を完了した（`k-wa-wa/nuage-cluster#191`, `#192`, `#195`）。
+  - 詳細手順・検証ログは `nuage-cluster/docs/operations/2026-12-06-sops-pq-age-keys.md` に記録済み。
+- [x] **#1 マスター鍵・Argo CD 鍵・全暗号文の `age1pq1...` 移行と再暗号化**:
+  - `admin_key` / `master_key` / `argocd_key` の PQ 鍵発行と K8s `sops-age-key` Secret 切替、全 4 リポジトリ（`nuage-honeytrap#9`, `nuage-monitoring-stack#84`, `pechka#126`, `nuage-cluster#194`）の `.sops.yaml` 更新と `sops updatekeys` 再暗号化、および Argo CD・NixOS 12 ホストでの実復号確認を完了した。
+  - 実施手順と構成記録は `nuage-cluster/docs/operations/2026-12-06-sops-pq-recipient-migration.md` に記録済み。
+- [ ] **HNDL 対策: SOPS 内シークレット値のローテーション（または Private 分離検討）**:
+  - 過去 Git コミット履歴の古典 X25519 暗号文に対する HNDL 対策として、SOPS 内の全シークレット値（パスワード・API キー・秘密鍵・CA 鍵等）を順次ローテーションする（完了後に旧 `admin_key` / `master_key` バックアップを破棄する）。
 
 ### Phase 2（低〜中優先）: 境界確認・クローズドネットワーク内 KEM 整備・前提是正
 
