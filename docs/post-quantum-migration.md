@@ -149,6 +149,7 @@ flowchart LR
   - 実施手順と構成記録は `nuage-cluster/docs/operations/2026-12-06-sops-pq-recipient-migration.md` に記録済み。
 - [ ] **HNDL 対策: SOPS 内シークレット値のローテーション（または Private 分離検討）**:
   - 過去 Git コミット履歴の古典 X25519 暗号文に対する HNDL 対策として、SOPS 内の全シークレット値（パスワード・API キー・秘密鍵・CA 鍵等）を順次ローテーションする（完了後に旧 `admin_key` / `master_key` バックアップを破棄する）。
+  - 対象・手順・実施記録は [post-quantum-secret-rotation.md](post-quantum-secret-rotation.md) に整理済み。外部サービス系（GitHub PAT / Cloudflare API Token / Cloudflare Tunnel / さくら AI Engine / Gemini）のキー更新は完了しており、残りは内部インフラ・認証系シークレットである。
 
 ### Phase 2（低〜中優先）: 境界確認・クローズドネットワーク内 KEM 整備・前提是正
 
