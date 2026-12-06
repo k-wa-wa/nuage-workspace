@@ -8,19 +8,22 @@
 
 RSA および楕円曲線暗号（ECDH / X25519 / ECDSA / Ed25519）が将来 Shor のアルゴリズムによって破られる前提に立ち、Nuage 全リポジトリ（`nuage-cluster` / `pechka` / `nuage-monitoring-stack` / `nuage-honeytrap` / `nuage-workspace` 等）の暗号利用箇所を棚卸しする。
 
-### 1.1 リスク区分（HNDL 復号リスク vs 署名偽造リスク）
+### 1.1 リスク区分と優先順位の前提
 
-- **鍵交換・公開鍵暗号化（KEM / ECDH / X25519）— HNDL 脅威（最優先）**:
-  - **Harvest Now, Decrypt Later（HNDL）**: 通信トラフィックや Git リポジトリ上の暗号文（SOPS）を今収集しておき、将来の量子コンピュータで鍵を破って復号する攻撃が成立する。
-  - したがって、外部境界 VPN・外向き TLS・Git 管理下の暗号文など、**長期秘匿が必要な暗号化経路は今すぐハイブリッド PQC KEM へ移行する価値が高い**。
+- **公開リポジトリの SOPS 暗号文（`age` / X25519）— 真の最優先（即座の HNDL 標的）**:
+  - 通信路の多くは自宅 LAN（`192.168.5.0/24`）・SDN（`10.20.1.0/24`）というクローズドネットワークに閉じており、外部からの境界である Tailscale も `v1.106+` へアップデート済みである。そのため、閉域内の通信盗聴（Harvest Now, Decrypt Later: HNDL）のリスクは相対的に低い。
+  - 一方、SOPS で暗号化されたファイル（`nuage-cluster` / `pechka` / `nuage-monitoring-stack` / `nuage-honeytrap`）は **PUBLIC リポジトリ** にコミットされており、誰でも今すぐ収集・保存できる。さらに中にはインフラ全体の鍵やパスワードが含まれるため、PQC 移行における最優先対象となる。
+  - 鍵を `age1pq1...` へ切り替えただけでは過去の Git コミット履歴に残る旧暗号文を守れないため、鍵の移行後はシークレット値自体のローテーション（または Private リポジトリへの分離検討）までを一体で扱う。
+- **閉域ネットワーク内および境界・外向きの鍵交換（KEM / ECDH / X25519）— 低〜中優先（HNDL 予防）**:
+  - クローズドネットワーク内の通信（SSH / Cilium Ingress / SPIRE / Talos k8s API 等）は境界内で閉じており緊急度は低いが、設定変更や実機確認だけで導入できる項目が多いため、Phase 2 として段階的に有効化する。外部通信（`cloudflared` や外向き HTTPS）もあわせて確認する。
 - **デジタル署名（ECDSA / Ed25519 / RSA）— 認証偽造リスク（上流成熟待ち）**:
   - 過去の署名を後から破っても実害は限定的だが、量子コンピュータ実用化後に秘密鍵を導出されると、CA 証明書・SSH ホスト鍵・JWT-SVID・バイナリ署名等の偽造が可能になる。
-  - 一方、署名アルゴリズム（ML-DSA 等）はクライアント・サーバー・CA・ライブラリ双方の対応が必要であり、エコシステム全体が移行途上にある。上流対応が整うまでは通信路の PQC KEM 化やネットワーク ACL で緩和する。
+  - 署名アルゴリズム（ML-DSA 等）はクライアント・サーバー・CA・ライブラリ双方の対応が必要であり、エコシステム全体が移行途上にあるため、上流対応が整うのを待って Phase 3 で追従する。
 
 ### 1.2 共通鍵暗号・ハッシュ・MAC が移行対象外である理由
 
 - **Shor のアルゴリズムの適用外**: Shor のアルゴリズムが解けるのは素因数分解問題（RSA）と離散対数問題（DH / ECDH / ECDSA / EdDSA / X25519）に限られる。
-- **Grover のアルゴリズムへの耐性**: 共通鍵暗号（AES / ChaCha20）・暗号学的ハッシュ（SHA-256 / SHA-512 等）・MAC / パスワードハッシュ（HMAC-SHA256 / bcrypt）に対しては Grover のアルゴリズムによる探索の平方根高速化のみが効く。鍵長・出力長が 256 bit 以上（AES-256、SHA-256 等）であれば 128 bit 相当以上の計算量安全性が残るため、これらは PQC 移行の対象外（不要）と判定する。
+- **Grover のアルゴリズムへの耐性**: 共通鍵暗号（AES 等）・暗号学的ハッシュ（SHA-256 / SHA-512 等）・MAC（HMAC-SHA256）に対しては Grover のアルゴリズムによる探索の平方根高速化のみが効くため、鍵長・出力長が 256 bit 以上（AES-256、SHA-256 等）であれば 128 bit 相当以上の計算量安全性が残る。また、パスワードハッシュ（`bcrypt`、出力 184 bit）はパスワードのエントロピーで安全性が決まり、素因数分解・離散対数問題に依存しないため Shor の対象外である。したがってこれらはいずれも PQC 移行の対象外（不要）と判定する。
 
 ### 1.3 実測環境バージョン（atelier 上・2026-12-06 確認）
 
@@ -40,22 +43,22 @@ Nuage 全体の暗号利用箇所を 18 項目に分類し、現状・要否・�
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | **SOPS マスター鍵・Argo CD 鍵**<br/>(`*admin_key`, `*master_key`, `*argocd_key`) | `nuage-cluster/.sops.yaml`<br/>`pechka/.sops.yaml`<br/>`nuage-monitoring-stack/.sops.yaml`<br/>`nuage-honeytrap/.sops.yaml` | X25519 (`age1...`)<br/>手元 `age v1.3.2` / `sops 3.13.3` | **要**<br/>（最優先） | **一部可**<br/>（周辺更新要） | Git 上の暗号文に対する HNDL リスクがある。`nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin` が `v1.18.1`（2024-06）固定であり `AGE-SECRET-KEY-PQ-1...` 未対応の可能性が高い。`carlpett/sops`（`1.4.1`, `nuage-cluster/terraform/root.hcl`）も検証要。移行後は過去コミットの暗号文保護のため中身の全シークレット値のローテーションが必要。 |
 | 2 | **NixOS 各ホスト用 Age 鍵**<br/>(`*lb_1`〜`*atelier` 12 ホスト分) | `nuage-cluster/.sops.yaml`<br/>`nuage-cluster/nix/hosts/base-lxc/configuration.nix`<br/>`nuage-cluster/nix/hosts/atelier/configuration.nix`<br/>`nuage-cluster/scripts/gen-host-keys.sh` | Ed25519 SSH ホスト鍵を `ssh-to-age` で X25519 変換<br/>`sops-nix` 2024-11 コミット固定 (`nuage-cluster/nix/flake.nix`) | **要**<br/>（1 とセット） | **不可**<br/>（方式変更要） | ファイルごとに受信者のうち最も弱い鍵で安全性が決まるため、当該ホストの鍵（または共通鍵）が X25519 のまま残るとそのファイルのデータ鍵が復号される。`ssh-to-age` は PQ 鍵を導出できないため、SSH 鍵流用を廃止してホストごとに `age-keygen -pq` 鍵を配布する方式変更と、`sops-nix`（`3433ea14fbd9e6671d0ff0dd45ed15ee4c156ffa` 固定）の更新が必須。 |
-| 3 | **SSH 鍵交換 (KEX)**<br/>（Mac / atelier ↔ NixOS / Proxmox） | `nuage-cluster/.ssh/ssh_config`<br/>`nuage-cluster/nix/modules/common.nix`<br/>`nuage-cluster/terraform/root.hcl`<br/>`nuage-cluster/terraform/pve/hosts-secrets/modules/secrets/main.tf` | `OpenSSH_10.5p1` (NixOS 26.05)<br/>PVE / Terraform `bpg/proxmox` (`0.111.0`) | **要** | **可**<br/>（即時） | 通信盗聴・プロビジョニング秘密注入の保護が必要。NixOS 26.05 同士は `mlkem768x25519-sha256` に対応済みで設定により優先・強制可能。Proxmox VE は PVE 9 (Debian 13) なら `mlkem768`、PVE 8 なら `sntrup761` まで（実機版確認要）。Terraform provisioner の Go SSH クライアントは版依存。 |
-| 4 | **SSH 認証鍵・ホスト鍵・SSH CA** | `nuage-cluster/scripts/gen-host-keys.sh`<br/>`nuage-cluster/scripts/gen-login-key.sh`<br/>`nuage-cluster/scripts/gen-atelier-agent-key.sh`<br/>`nuage-cluster/nix/modules/bootstrap.nix`<br/>`nuage-cluster/nix/modules/agent-user.nix`<br/>`nuage-cluster/.ssh/ssh-ca.pub` | すべて `ssh-ed25519` | **要** | **一部可**<br/>（時期尚早） | ホストなりすまし・不正ログイン・SPIRE `sshpop` 用証明書偽造の防止。OpenSSH `10.5p1` に実験的 `ssh-mldsa44-ed25519@openssh.com`（および `-cert-v01@openssh.com`）があるが（10.6 で正式化）、PVE・Terraform (`golang.org/x/crypto/ssh`)・SPIRE `sshpop` との互換リスクが大きく全面移行は時期尚早。 |
+| 3 | **SSH 鍵交換 (KEX)**<br/>（Mac / atelier ↔ NixOS / Proxmox） | `nuage-cluster/.ssh/ssh_config`<br/>`nuage-cluster/nix/modules/common.nix`<br/>`nuage-cluster/terraform/root.hcl`<br/>`nuage-cluster/terraform/pve/hosts-secrets/modules/secrets/main.tf` | `OpenSSH_10.5p1` (NixOS 26.05)<br/>PVE / Terraform `bpg/proxmox` (`0.111.0`) | **要**<br/>（閉域のため低優先） | **可**<br/>（即時） | クローズドネットワーク内（LAN / SDN）の通信のため緊急度は低いが、NixOS 26.05 同士は `mlkem768x25519-sha256` に対応済みで設定により優先・強制可能。Proxmox VE は PVE 9 (Debian 13) なら `mlkem768`、PVE 8 なら `sntrup761` まで（実機版確認要）。Terraform provisioner の Go SSH クライアントは版依存。 |
+| 4 | **SSH 認証鍵・ホスト鍵・SSH CA** | `nuage-cluster/scripts/gen-host-keys.sh`<br/>`nuage-cluster/scripts/gen-login-key.sh`<br/>`nuage-cluster/scripts/gen-atelier-agent-key.sh`<br/>`nuage-cluster/nix/modules/bootstrap.nix`<br/>`nuage-cluster/nix/modules/agent-user.nix`<br/>`nuage-cluster/.ssh/ssh-ca.pub` | すべて `ssh-ed25519` | **要**<br/>（閉域のため低優先） | **一部可**<br/>（時期尚早） | ホストなりすまし・不正ログイン・SPIRE `sshpop` 用証明書偽造の防止。OpenSSH `10.5p1` に実験的 `ssh-mldsa44-ed25519@openssh.com`（および `-cert-v01@openssh.com`）があるが（10.6 で正式化）、PVE・Terraform (`golang.org/x/crypto/ssh`)・SPIRE `sshpop` との互換リスクが大きく全面移行は時期尚早。 |
 | 5 | **SSH ハニーポット** | `nuage-honeytrap/internal/honeypot/ssh/server.go` | `crypto/ed25519` 一時鍵 | **不要** | — | 全ログインを拒否し攻撃を記録する囮のため保護対象が存在しない。 |
-| 6 | **Cilium Ingress (Envoy) TLS 1.3 鍵交換** | `nuage-cluster/manifests/bootstrap/cilium/kustomization.yaml`<br/>`nuage-cluster/manifests/bootstrap/cilium/values.yaml` | Cilium `1.19.6` Shared Envoy<br/>（全 Ingress: `pechka`, `monitoring-pwa`, `grafana`, `argocd`, `litellm`, `searxng`, `bare-web-proxy`, `nuage-home`, `hubble-ui`, PR preview） | **要** | **可**<br/>（要実機確認） | 外向き・LAN 向け HTTPS 通信の HNDL 対策。Envoy / BoringSSL で `X25519MLKEM768` が利用可能であり、Cilium `1.19.6` の既定有効化状況を実機（`openssl s_client` 等）で確認のうえ必要なら設定または更新で対応する。 |
+| 6 | **Cilium Ingress (Envoy) TLS 1.3 鍵交換** | `nuage-cluster/manifests/bootstrap/cilium/kustomization.yaml`<br/>`nuage-cluster/manifests/bootstrap/cilium/values.yaml` | Cilium `1.19.6` Shared Envoy<br/>（全 Ingress: `pechka`, `monitoring-pwa`, `grafana`, `argocd`, `litellm`, `searxng`, `bare-web-proxy`, `nuage-home`, `hubble-ui`, PR preview） | **要**<br/>（閉域のため低〜中優先） | **可**<br/>（要実機確認） | 自宅 LAN / Tailscale 閉域内の HTTPS 終端であるため優先度は SOPS より下がるが、Envoy / BoringSSL で `X25519MLKEM768` が利用可能。Cilium `1.19.6` の既定有効化状況を実機（`openssl s_client` 等）で確認し、必要なら設定または更新で対応する。 |
 | 7 | **Let's Encrypt 公開 TLS 証明書** | `nuage-cluster/manifests/apps/cert-manager/overlays/prod/clusterIssuer.yaml`<br/>`nuage-cluster/manifests/apps/cert-manager/overlays/prod/cert.yaml`<br/>`nuage-cluster/manifests/apps/cert-manager/base/kustomization.yaml` | ACME DNS-01 Cloudflare (`RSA/ECDSA`)<br/>`cert-manager v1.21.3` | **要**<br/>（中長期） | **不可**<br/>（外部待ち） | Let's Encrypt の耐量子証明書（Merkle Tree Certificates: MTC / ML-DSA）の一般提供目標は 2027 年初頭。`cert-manager v1.21.3` も Go 1.27 `crypto/mldsa` 統合および ACME MTC クライアント対応待ち。 |
-| 8 | **クラスタ内自己署名 CA**<br/>(`ca-clusterissuer` / `hubble.cluster.wpc`) | `nuage-cluster/manifests/apps/cert-manager/base/issuer.yaml`<br/>`nuage-cluster/manifests/bootstrap/cilium/hubble-ingress.yaml` | `selfsigned-issuer` → 10 年 `root-ca` → `ca-clusterissuer` (`cert-manager v1.21.3`) | **要** | **不可**<br/>（ツール待ち） | `cert-manager v1.21.3` が ML-DSA 鍵生成・署名に未対応。 |
+| 8 | **クラスタ内自己署名 CA**<br/>(`ca-clusterissuer` / `hubble.cluster.wpc`) | `nuage-cluster/manifests/apps/cert-manager/base/issuer.yaml`<br/>`nuage-cluster/manifests/bootstrap/cilium/hubble-ingress.yaml` | `selfsigned-issuer` → 10 年 `root-ca` → `ca-clusterissuer` (`cert-manager v1.21.3`) | **要**<br/>（閉域のため低優先） | **不可**<br/>（ツール待ち） | `cert-manager v1.21.3` が ML-DSA 鍵生成・署名に未対応。 |
 | 9 | **囮ドメイン CT 公開証明書** | `nuage-honeytrap/k8s/base/decoy-certificate.yaml` | `decoy-ct-publish`（ACME 発行、配信なし） | **不要** | — | Certificate Transparency ログ公開用の囮であり実トラフィック終端に使わない。 |
-| 10 | **Cloudflare Tunnel (`cloudflared`)** | `nuage-honeytrap/k8s/base/cloudflared.yaml` | `cloudflare/cloudflared:latest`（`--post-quantum` 指定なし） | **要**<br/>（低〜中） | **可**<br/>（鍵交換） | 現状ハニーポット用途だがトンネル自体の保護。`X25519MLKEM768` 対応済みで `--post-quantum` による強制が可能。証明書署名は Cloudflare エッジ側依存。 |
-| 11 | **Tailscale VPN** | `nuage-cluster/nix/hosts/atelier/orca.nix`<br/>`nuage-cluster/terraform/vpc/zone-dev/atelier.tf`（構成本体は別管理） | WireGuard (X25519) + Tailscale `v1.106+` | **要**<br/>（最優先） | **可**<br/>（更新済み前提） | 外部から自宅 LAN / `orca serve` に入る唯一の境界トンネル。Tailscale `v1.106+` でネイティブ ML-KEM-768 ハイブリッド鍵交換（Noise IKhfs）に対応済み（本資料は `v1.106+` アップデート済み前提）。 |
-| 12 | **SPIRE Upstream CA・中間 CA・X.509-SVID** | `nuage-cluster/scripts/gen-spire-upstream-ca.sh`<br/>`nuage-cluster/manifests/apps/spire/base/values.yaml`<br/>`nuage-cluster/manifests/apps/spire/base/kustomization.yaml`<br/>`nuage-cluster/nix/modules/spire-agent.nix` | ECDSA P-256 (`prime256v1`, 10 年)<br/>`upstream-ca.crt` を Git 管理<br/>Helm chart `0.31.0` = SPIRE `1.16.0` | **要** | **部分可** | Git 公開ルート証明書から ECDSA 秘密鍵を復元されると `trustDomain: nuage` 全体の SVID 偽造が可能になる。SPIRE `1.16.0` は TLS 鍵交換強制の `require_pq_kem` に対応済み（可）。一方、CA 鍵・X.509-SVID の ML-DSA 化（`ca_key_type = "ml-dsa-*"`）は開発段階であり、`sshpop`（#4）・`spiffe-helper` との連動も含め時期尚早（不可）。 |
-| 13 | **SPIFFE JWT-SVID 署名・検証** | `nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/spiffe/verifier.go`<br/>`nuage-workspace/docs/service-auth.md` | `ES256/384/512`, `RS256/384/512`, `PS256/384/512` | **要** | **不可**<br/>（標準・SDK 待ち） | `nuage-bot` 等の特権認証トークン偽造防止。JOSE ML-DSA 標準化・SPIRE 発行・`golang-jwt/jwt` 検証がすべて揃う必要がある。当面は通信路の PQC KEM 化で緩和する。 |
+| 10 | **Cloudflare Tunnel (`cloudflared`)** | `nuage-honeytrap/k8s/base/cloudflared.yaml` | `cloudflare/cloudflared:latest`（`--post-quantum` 指定なし） | **要**<br/>（低〜中優先） | **可**<br/>（鍵交換） | 外部エッジと接続するトンネルだが、現状はハニーポット専用経路。`X25519MLKEM768` 対応済みで `--post-quantum` による強制が可能。証明書署名は Cloudflare エッジ側依存。 |
+| 11 | **Tailscale VPN** | `nuage-cluster/nix/hosts/atelier/orca.nix`<br/>`nuage-cluster/terraform/vpc/zone-dev/atelier.tf`（構成本体は別管理） | WireGuard (X25519) + Tailscale `v1.106+` | **要**<br/>（境界のため最優先級） | **可**<br/>（更新済み前提） | 外部から自宅 LAN / `orca serve` に入る唯一の境界トンネル。Tailscale `v1.106+` でネイティブ ML-KEM-768 ハイブリッド鍵交換（Noise IKhfs）に対応済み（本資料は `v1.106+` アップデート済み前提）。ハイブリッド鍵交換は両端（subnet router と出先のスマホ・Mac クライアント）の対応が必要。 |
+| 12 | **SPIRE Upstream CA・中間 CA・X.509-SVID** | `nuage-cluster/scripts/gen-spire-upstream-ca.sh`<br/>`nuage-cluster/manifests/apps/spire/base/upstream-ca.crt`<br/>`nuage-cluster/nix/modules/spire-upstream-ca.crt`<br/>`nuage-cluster/manifests/apps/spire/base/values.yaml`<br/>`nuage-cluster/manifests/apps/spire/base/kustomization.yaml`<br/>`nuage-cluster/nix/modules/spire-agent.nix` | ECDSA P-256 (`prime256v1`, 10 年)<br/>`upstream-ca.crt` を Git 管理<br/>Helm chart `0.31.0` = SPIRE `1.16.0` | **要**<br/>（秘密鍵を SOPS で保護・通信は閉域） | **部分可** | Git 公開ルート証明書から ECDSA 秘密鍵を復元されると `trustDomain: nuage` 全体の SVID 偽造が可能になる（ただし閉域内限定）。SPIRE `1.16.0` は TLS 鍵交換強制の `require_pq_kem` に対応済み（可）。一方、CA 鍵・X.509-SVID の ML-DSA 化（`ca_key_type = "ml-dsa-*"`）は開発段階であり、`sshpop`（#4）・`spiffe-helper` との連動も含め時期尚早（不可）。 |
+| 13 | **SPIFFE JWT-SVID 署名・検証** | `nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/spiffe/verifier.go`<br/>`nuage-workspace/docs/service-auth.md` | `ES256/384/512`, `RS256/384/512`, `PS256/384/512` | **要**<br/>（閉域のため低優先） | **不可**<br/>（標準・SDK 待ち） | `nuage-bot` 等の特権認証トークン偽造防止。JOSE ML-DSA 標準化・SPIRE 発行・`golang-jwt/jwt` 検証がすべて揃う必要がある。当面は閉域分離と通信路の PQC KEM 化で緩和する。 |
 | 14 | **`monitoring-pwa` セッション・ログイン認証** | `nuage-monitoring-stack/monitoring-pwa/backend/internal/usecase/auth.go` | `bcrypt` + `HMAC-SHA256` | **不要** | — | RSA / ECC を使用していないため Shor のアルゴリズムの影響を受けない。 |
-| 15 | **Talos / Kubernetes 内部 PKI & API TLS** | `nuage-cluster/terraform/vpc/modules/k8s-cluster/talos.tf`<br/>`nuage-cluster/scripts/setup-autopilot-kubeconfig.sh`<br/>`nuage-cluster/nix/hosts/loadbalancer/haproxy.cfg` | Talos `v1.12.2`<br/>`6443` / `50000` は `192.168.5.0/24` に ACL 制限 | **要** | **部分可** | Go 1.24+ ベースの TLS 1.3 通信自体は `X25519MLKEM768` 対応（実機確認推奨）。一方、Talos CA / k8s CA / etcd CA / ServiceAccount トークンの ML-DSA 化は上流未対応（不可）。 |
-| 16 | **Web Push (VAPID + 通知ペイロード暗号化)** | `nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/webpush/vapid.go`<br/>`nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/webpush/sender.go` | ECDSA P-256 (RFC 8292) + ECDH P-256 (RFC 8291)<br/>`github.com/SherClockHolmes/webpush-go` | **要** | **不可**<br/>（標準・基盤待ち） | FCM / APNs 等を経由するため通知内容の復号・なりすましリスクがあるが、現行 RFC が P-256 固定。当面の緩和策として通知ペイロードに機密詳細を含めない設計とする。 |
-| 17 | **Nix バイナリキャッシュ・Flake 検証** | `nuage-cluster/nix/modules/bootstrap.nix`<br/>`nuage-cluster/nix/flake.nix` | `.narinfo` 署名 = Ed25519 (`cache.nixos.org`)<br/>`narHash` = SHA-256 | **要**<br/>（サプライチェーン） | **不可**<br/>（Nix 上流待ち） | `.narinfo` 署名が Ed25519 固定であり Nix 本体の対応待ち。HTTPS ダウンロード通信の TLS KEM と SHA-256 `narHash` 検証が当面の緩和策となる。 |
-| 18 | **外部 SaaS / GitHub / GHCR / AI API** | `nuage-cluster/nix/hosts/atelier/configuration.nix` (`gh auth git-credential`)<br/>`nuage-workspace/.github/workflows/docker-build-push.yml`<br/>LiteLLM 等 | HTTPS / TLS 1.3 | **要** | **可 (KEM) / 相手待ち (署名)** | 新しい TLS クライアント（Go 1.24+ / OpenSSL 3.5+ / curl）であれば HTTPS 通信で `X25519MLKEM768` が自動利用される。サーバー証明書や GitHub SSH 鍵（利用時）の ML-DSA 化は相手側対応待ち。 |
+| 15 | **Talos / Kubernetes 内部 PKI & API TLS** | `nuage-cluster/terraform/vpc/modules/k8s-cluster/talos.tf`<br/>`nuage-cluster/scripts/setup-autopilot-kubeconfig.sh`<br/>`nuage-cluster/nix/hosts/loadbalancer/haproxy.cfg` | Talos `v1.12.2`<br/>`6443` / `50000` は `192.168.5.0/24` に ACL 制限 | **要**<br/>（閉域のため低優先） | **部分可** | Go 1.24+ ベースの TLS 1.3 通信自体は `X25519MLKEM768` 対応（実機確認推奨）。一方、Talos CA / k8s CA / etcd CA / ServiceAccount トークンの ML-DSA 化は上流未対応（不可）。 |
+| 16 | **Web Push (VAPID + 通知ペイロード暗号化)** | `nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/webpush/vapid.go`<br/>`nuage-monitoring-stack/monitoring-pwa/backend/internal/infra/webpush/sender.go` | ECDSA P-256 (RFC 8292) + ECDH P-256 (RFC 8291)<br/>`github.com/SherClockHolmes/webpush-go` | **要**<br/>（外部 Push 基盤経由のため中優先） | **不可**<br/>（標準・基盤待ち） | クローズドネットワーク外の FCM / APNs 等を経由するため通知内容の復号・なりすましリスクがあるが、現行 RFC が P-256 固定。当面の緩和策として通知ペイロードに機密詳細を含めない設計とする。 |
+| 17 | **Nix バイナリキャッシュ・Flake 検証** | `nuage-cluster/nix/modules/bootstrap.nix` (`substituters`, `trusted-public-keys`)<br/>`nuage-cluster/nix/flake.nix`<br/>`nuage-cluster/nix/flake.lock` (`narHash`) | `.narinfo` 署名 = Ed25519 (`cache.nixos.org`)<br/>`narHash` = SHA-256 | **要**<br/>（サプライチェーン） | **不可**<br/>（Nix 上流待ち） | `.narinfo` 署名が Ed25519 固定であり Nix 本体の対応待ち。HTTPS ダウンロード通信の TLS KEM と `flake.lock` の SHA-256 `narHash` 検証が当面の緩和策となる。 |
+| 18 | **外部 SaaS / GitHub / GHCR / AI API** | `nuage-cluster/nix/hosts/atelier/configuration.nix` (`gh auth git-credential`)<br/>`nuage-workspace/.github/workflows/docker-build-push.yml`<br/>LiteLLM 等 | HTTPS / TLS 1.3 | **要**<br/>（外部通信） | **可 (KEM) / 相手待ち (署名)** | 新しい TLS クライアント（Go 1.24+ / OpenSSL 3.5+ / curl）であれば HTTPS 通信で `X25519MLKEM768` が自動利用される。サーバー証明書や GitHub SSH 鍵（利用時）の ML-DSA 化は相手側対応待ち。 |
 
 ### 補足: SOPS + age 移行（#1, #2）の制約
 
@@ -92,30 +95,30 @@ PQC 移行を検討する以前に、そもそも通信が平文である箇所�
 
 ## 4. 段階的移行ロードマップ・チェックリスト
 
-移行は以下の 3 フェーズに分けて段階的に実施する。
+外部から即座に取得可能な公開リポジトリ上の SOPS 暗号文を最優先（Phase 1）とし、クローズドネットワーク内の通信 KEM・前提是正を Phase 2、上流・標準化待ちの署名 / PKI 系を Phase 3 として段階的に実施する。
 
 ```mermaid
 flowchart LR
-    subgraph P1["Phase 1: 今すぐ可能な KEM 系"]
+    subgraph P1["Phase 1 (最優先): 公開リポジトリの SOPS + age 対策"]
         direction TB
-        P1_TS["#11 Tailscale v1.106+ (済)"]
-        P1_SSH["#3 SSH KEX mlkem768"]
-        P1_CIL["#6 Cilium Envoy KEM 実機確認"]
-        P1_CF["#10 cloudflared --post-quantum"]
-        P1_SP["#12 SPIRE require_pq_kem"]
-        P1_K8S["#15 Talos/k8s TLS KEM 確認"]
-        P1_PRE["前提是正: 平文・MD5・insecure解消"]
+        P1_NIX["sops-nix 更新 (flake.nix)"]
+        P1_AVP["argocd-vault-plugin / carlpett/sops 検証<br/>(または Private 分離検討)"]
+        P1_HOST["#2 ホスト鍵 age-keygen -pq 配布へ変更"]
+        P1_ROT["#1 全暗号文再暗号化 + シークレットローテーション"]
+        P1_NIX --> P1_HOST
+        P1_AVP --> P1_ROT
+        P1_HOST --> P1_ROT
     end
 
-    subgraph P2["Phase 2: パイプライン改修が必要な SOPS+age"]
+    subgraph P2["Phase 2 (低〜中優先): 境界確認・閉域内 KEM・前提是正"]
         direction TB
-        P2_NIX["sops-nix 更新 (flake.nix)"]
-        P2_AVP["argocd-vault-plugin / carlpett/sops 検証"]
-        P2_HOST["#2 ホスト鍵 age-keygen -pq 配布へ変更"]
-        P2_ROT["#1 全暗号文再暗号化 + シークレットローテーション"]
-        P2_NIX --> P2_HOST
-        P2_AVP --> P2_ROT
-        P2_HOST --> P2_ROT
+        P2_TS["#11 Tailscale v1.106+ 両端確認"]
+        P2_CF["#10 cloudflared --post-quantum"]
+        P2_SSH["#3 SSH KEX mlkem768"]
+        P2_CIL["#6 Cilium Envoy KEM 実機確認"]
+        P2_SP["#12 SPIRE require_pq_kem"]
+        P2_K8S["#15 Talos/k8s TLS KEM 確認"]
+        P2_PRE["前提是正: 平文・MD5・insecure解消"]
     end
 
     subgraph P3["Phase 3: 上流・標準化待ちの署名/PKI 系"]
@@ -130,16 +133,30 @@ flowchart LR
     P1 --> P2 --> P3
 ```
 
-### Phase 1: 今すぐ可能な KEM 系（設定変更・実機確認中心）
+### Phase 1（最優先）: 公開リポジトリの SOPS + age 対策
 
-- [x] **#11 Tailscale v1.106+ へのアップデート**（本ドキュメントの前提として完了済み）
+- [ ] **`sops-nix` の更新と PQ age 復号検証**:
+  - `nuage-cluster/nix/flake.nix` で固定している `sops-nix` コミットを更新し、`age1pq1...` / `AGE-SECRET-KEY-PQ-1...` を復号できるか検証する。
+- [ ] **Argo CD / Terraform 側復号ツールの対応検証または Private 分離検討**:
+  - `nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin`（`v1.18.1` 固定）が PQ 秘密鍵を扱えるか確認し、未対応なら代替（フォーク・自前ビルド・別プラグイン構成）を選定する。
+  - `nuage-cluster/terraform/root.hcl` の `carlpett/sops`（`1.4.1`）の対応状況を実機テストする。
+  - ツールチェーンの追従コストが高い場合や過去履歴の露出自体を断ちたい場合は、SOPS ファイル群を Private リポジトリへ分離する構成もあわせて検討する。
+- [ ] **#2 ホスト用 Age 鍵配布方式の変更**:
+  - `nuage-cluster/scripts/gen-host-keys.sh` 等における `ssh-to-age` 依存を廃止し、各ホスト（12 ホスト）へ `age-keygen -pq` で生成した PQ 鍵を安全にプロビジョニングする仕組みへ変更する。
+- [ ] **#1 マスター鍵・Argo CD 鍵の移行とシークレットローテーション**:
+  - 全対象リポジトリ（`nuage-cluster`, `pechka`, `nuage-monitoring-stack`, `nuage-honeytrap`）の `.sops.yaml` を `age1pq1...` 鍵へ切り替え、既存ファイルを再暗号化する。
+  - 過去 Git コミット履歴からの HNDL 対策として、再暗号化後に SOPS 内の全シークレット値（パスワード・API キー・秘密鍵・CA 鍵等）をローテーションする。
+
+### Phase 2（低〜中優先）: 境界確認・クローズドネットワーク内 KEM 整備・前提是正
+
+- [x] **#11 Tailscale v1.106+ へのアップデート**（本ドキュメントの前提として実施済み。両端のスマホ・Mac クライアントおよび subnet router での `v1.106+` 揃いとハイブリッド鍵交換ネゴシエーションのみ適宜確認する）
+- [ ] **#10 `cloudflared` の `--post-quantum` 有効化検討**:
+  - `nuage-honeytrap/k8s/base/cloudflared.yaml` の args への `--post-quantum` 追加を検証・適用する。
 - [ ] **#3 SSH KEX のハイブリッド PQC 優先・強制**:
   - `nuage-cluster/nix/modules/common.nix` および `nuage-cluster/.ssh/ssh_config` で `mlkem768x25519-sha256` を最優先（NixOS 26.05 同士は強制可）に設定する。
   - Proxmox VE 実機（PVE 8 / PVE 9）と Terraform `bpg/proxmox` の対応 KEX を実機確認する。
 - [ ] **#6 Cilium `1.19.6` Shared Envoy の `X25519MLKEM768` 実機確認**:
-  - 公開 Ingress に対して `openssl s_client` 等でネゴシエーションされるグループを確認し、未有効であれば設定またはバージョン更新で有効化する。
-- [ ] **#10 `cloudflared` の `--post-quantum` 有効化検討**:
-  - `nuage-honeytrap/k8s/base/cloudflared.yaml` の args への `--post-quantum` 追加を検証・適用する。
+  - Ingress に対して `openssl s_client` 等でネゴシエーションされるグループを確認し、未有効であれば設定またはバージョン更新で有効化する。
 - [ ] **#12 SPIRE `1.16.0` の `require_pq_kem` 適用検証**:
   - `nuage-cluster/manifests/apps/spire/base/values.yaml` 等で `require_pq_kem` を有効化し、`spire-server` ↔ `spire-agent` 間接続の動作を確認する。
 - [ ] **#15 Talos / Kubernetes API TLS の KEM 実機確認**:
@@ -148,19 +165,6 @@ flowchart LR
   - `nuage-cluster/nix/hosts/postgres-cluster/patroni.nix` の `md5` → `scram-sha-256` 移行および `pechka`（`pechka/k8s/base/infra/configmap/configmap.yaml`）・`monitoring-pwa`（`nuage-monitoring-stack/k8s/base/monitoring-pwa/monitoring-pwa.yaml`）の `sslmode` 見直し。
   - `nuage-cluster/terraform/root.hcl` の `insecure = true` や `pechka/batch/etl/cmd/extract.go` の TLS 検証スキップ解消。
   - 内部平文 HTTP/WS 経路（`etcd`, `swfs-cluster`, `journald-upload`, `orca`, `egress-gateway`）の優先度付き暗号化計画（Cilium 暗号化または SPIRE X.509-SVID mTLS）の策定。
-
-### Phase 2: パイプライン改修が必要な SOPS + age
-
-- [ ] **`sops-nix` の更新と PQ age 復号検証**:
-  - `nuage-cluster/nix/flake.nix` で固定している `sops-nix` コミットを更新し、`age1pq1...` / `AGE-SECRET-KEY-PQ-1...` を復号できるか検証する。
-- [ ] **Argo CD / Terraform 側復号ツールの対応検証**:
-  - `nuage-cluster/manifests/bootstrap/argocd/kustomization.yaml` の `argocd-vault-plugin`（`v1.18.1` 固定）が PQ 秘密鍵を扱えるか確認し、未対応なら代替（フォーク・自前ビルド・別プラグイン構成）を選定する。
-  - `nuage-cluster/terraform/root.hcl` の `carlpett/sops`（`1.4.1`）の対応状況を実機テストする。
-- [ ] **#2 ホスト用 Age 鍵配布方式の変更**:
-  - `nuage-cluster/scripts/gen-host-keys.sh` 等における `ssh-to-age` 依存を廃止し、各ホスト（12 ホスト）へ `age-keygen -pq` で生成した PQ 鍵を安全にプロビジョニングする仕組みへ変更する。
-- [ ] **#1 マスター鍵・Argo CD 鍵の移行とシークレットローテーション**:
-  - 全対象リポジトリ（`nuage-cluster`, `pechka`, `nuage-monitoring-stack`, `nuage-honeytrap`）の `.sops.yaml` を `age1pq1...` 鍵へ切り替え、既存ファイルを再暗号化する。
-  - 過去 Git コミット履歴からの HNDL 対策として、再暗号化後に SOPS 内の全シークレット値（パスワード・API キー・秘密鍵等）をローテーションする。
 
 ### Phase 3: 上流・標準化待ちの署名 / PKI 系（継続監視）
 
