@@ -1,7 +1,7 @@
 /**
- * Nuage UI 設計標準 Stylelint 設定
- * - 生カラー禁止: ENTRY_CSS 指定時は overrides で同ファイルの色ルールのみ無効化する
- * - :hover ガード: @media (hover: hover) 外の :hover を禁止する
+ * UI 設計標準 Stylelint 設定
+ * - profile="nuage"（既定）: 生カラー禁止（ENTRY_CSS 指定時は同ファイルのみ除外）+ :hover ガード
+ * - profile="pwa": :hover ガード（@media (hover: hover) 外の :hover 禁止）のみ
  * 例外は「stylelint-disable-next-line <rule>」でオプトアウトする。
  */
 import fs from "node:fs";
@@ -17,6 +17,15 @@ const DEFAULT_IGNORES = [
 const toPosix = (p) => p.split(path.sep).join("/");
 const parseList = (raw) => (raw ? raw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) : []);
 const escapeGlob = (s) => s.replace(/([*?[\](){}!,+@])/g, "[$1]");
+const VALID_PROFILES = new Set(["nuage", "pwa"]);
+
+export function resolveProfile(profile = process.env.UI_PROFILE) {
+  if (profile === undefined || profile === null || profile === "") return "nuage";
+  if (typeof profile !== "string" || !VALID_PROFILES.has(profile)) {
+    throw new Error(`Invalid UI profile '${profile}'. Expected "nuage" or "pwa".`);
+  }
+  return profile;
+}
 
 export function buildStylelintConfig({
   cwd = process.cwd(),
@@ -25,7 +34,9 @@ export function buildStylelintConfig({
   entryFile = "",
   excludes = parseList(process.env.EXCLUDE),
   useIgnoreFiles = true,
+  profile = process.env.UI_PROFILE || "",
 } = {}) {
+  const resolvedProfile = resolveProfile(profile);
   const root = toPosix(path.resolve(cwd));
   const rootGlob = escapeGlob(root);
   let resolvedEntry = entryFile;
@@ -45,18 +56,28 @@ export function buildStylelintConfig({
     }),
     ...entryGlobs.map((g) => `!${g}`),
   ] : [];
+  const rules = resolvedProfile === "nuage"
+    ? {
+        "color-no-hex": true,
+        "color-named": "never",
+        "function-disallowed-list": ["rgb", "rgba", "hsl", "hsla"],
+        "defensive-css/no-accidental-hover": true,
+      }
+    : {
+        "defensive-css/no-accidental-hover": true,
+      };
   return {
     plugins: [defensiveCss],
     ...(useIgnoreFiles ? { ignoreFiles } : {}),
-    rules: {
-      "color-no-hex": true,
-      "color-named": "never",
-      "function-disallowed-list": ["rgb", "rgba", "hsl", "hsla"],
-      "defensive-css/no-accidental-hover": true,
-    },
-    ...(entryGlobs.length > 0 ? { overrides: [{ files: entryGlobs, rules: { "color-no-hex": null, "color-named": null, "function-disallowed-list": null } }] } : {}),
+    rules,
+    ...(resolvedProfile === "nuage" && entryGlobs.length > 0
+      ? { overrides: [{ files: entryGlobs, rules: { "color-no-hex": null, "color-named": null, "function-disallowed-list": null } }] }
+      : {}),
   };
 }
 
 const isStylelintCli = /^stylelint(?:\.[cm]?js)?$/.test(path.basename(process.argv[1] || ""));
-export default buildStylelintConfig({ entryCss: isStylelintCli ? process.env.ENTRY_CSS || "" : "" });
+export default buildStylelintConfig({
+  entryCss: isStylelintCli ? process.env.ENTRY_CSS || "" : "",
+  profile: isStylelintCli ? process.env.UI_PROFILE || "" : "",
+});

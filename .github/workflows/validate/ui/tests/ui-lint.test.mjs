@@ -149,4 +149,78 @@ describe("nuage ui-validate", () => {
     assert.equal(spawnSync(process.execPath, [jpCli, dir], { encoding: "utf8", env: { ...process.env, EXCLUDE: "legacy,app/*" } }).status, 2);
     assert.equal(spawnSync(process.execPath, [TSX_CLI, dir], { encoding: "utf8", env: { ...process.env, EXCLUDE: "legacy,app/*,.hidden,src/Card.tsx,src/Classes.tsx,src/Default.tsx,src/FnGeneric.tsx,src/Generic.tsx,src/legacy" } }).status, 0);
   });
+
+  it("profile 切り替え（pwa / nuage / 既定値 / 不正値）を検証する", async () => {
+    const dir = createFixture({
+      "src/styles/tokens.css": ":root { --bg: #ffffff; }\n.entry:hover { opacity: 0.9; }\n",
+      "src/styles/app.css": [
+        ".card { color: #123456; background: rgba(0, 0, 0, 0.5); border-color: red; }",
+        ".btn:hover { opacity: 0.8; }",
+        "@media (hover: hover) { .ok:hover { color: #abcdef; } }",
+      ].join("\n"),
+      "src/App.tsx": [
+        'export function App() {',
+        '  return <div className="bg-[#ff00aa]" style={{ color: "#112233" }}>hi</div>;',
+        "}",
+      ].join("\n"),
+    });
+
+    // profile: "pwa" では CSS / TSX の生カラーは許容され、:hover 違反のみ検出される（entry-css 含む）
+    const pwaRes = await runUiLint({ targetDir: "src", repoRoot: dir, entryCss: "src/styles/tokens.css", profile: "pwa" });
+    assert.equal(pwaRes.checkedFiles, 2);
+    assert.deepEqual(pwaRes.violations.map((v) => `${v.file}:${v.line}:${v.rule}`), [
+      "styles/app.css:2:defensive-css/no-accidental-hover",
+      "styles/tokens.css:2:defensive-css/no-accidental-hover",
+    ]);
+
+    // entry-css が exclude に一致しても profile: "pwa" で :hover 検査を維持する
+    const pwaExclEntry = await runUiLint({ targetDir: "src", repoRoot: dir, entryCss: "src/styles/tokens.css", excludes: ["styles/tokens.css"], profile: "pwa" });
+    assert.equal(pwaExclEntry.checkedFiles, 2);
+    assert.deepEqual(pwaExclEntry.violations.map((v) => `${v.file}:${v.line}:${v.rule}`), [
+      "styles/app.css:2:defensive-css/no-accidental-hover",
+      "styles/tokens.css:2:defensive-css/no-accidental-hover",
+    ]);
+
+    // CLI 経由で UI_PROFILE=pwa が効く
+    const pwaCli = runLintCli({ TARGET_DIR: "src", REPO_ROOT: dir, UI_PROFILE: "pwa" });
+    assert.equal(pwaCli.status, 2);
+    assert.match(pwaCli.stdout, /styles\/app\.css:2:1 \[defensive-css\/no-accidental-hover\]/);
+    assert.doesNotMatch(pwaCli.stdout, /color-no-hex|color-named|function-disallowed-list|nuage-ui\/no-raw-color/);
+
+    // profile: "nuage"（明示・未指定・空文字）では従来通り全検査が動作する
+    const expectedNuage = [
+      "App.tsx:2:nuage-ui/no-raw-color",
+      "App.tsx:2:nuage-ui/no-raw-color",
+      "styles/app.css:1:color-no-hex",
+      "styles/app.css:1:function-disallowed-list",
+      "styles/app.css:1:color-named",
+      "styles/app.css:2:defensive-css/no-accidental-hover",
+      "styles/app.css:3:color-no-hex",
+      "styles/tokens.css:2:defensive-css/no-accidental-hover",
+    ];
+    for (const profileArg of ["nuage", undefined, ""]) {
+      const res = await runUiLint({ targetDir: "src", repoRoot: dir, entryCss: "src/styles/tokens.css", profile: profileArg });
+      assert.equal(res.checkedFiles, 3);
+      assert.deepEqual(res.violations.map((v) => `${v.file}:${v.line}:${v.rule}`), expectedNuage);
+    }
+    const emptyEnvCli = runLintCli({ TARGET_DIR: "src", REPO_ROOT: dir, ENTRY_CSS: "src/styles/tokens.css", UI_PROFILE: "" });
+    assert.equal(emptyEnvCli.status, 2);
+    assert.match(emptyEnvCli.stdout, /nuage-ui\/no-raw-color/);
+    assert.match(emptyEnvCli.stdout, /color-no-hex/);
+
+    // 不正な profile 値は明示的にエラー（CLI 終了コード 1）
+    await assert.rejects(() => runUiLint({ targetDir: "src", repoRoot: dir, profile: "invalid" }), /Invalid UI profile/);
+    const invalidCli = runLintCli({ TARGET_DIR: "src", REPO_ROOT: dir, UI_PROFILE: "invalid", FAIL_ON_POLICY: "false" });
+    assert.equal(invalidCli.status, 1);
+    assert.match(invalidCli.stderr, /Invalid UI profile/);
+
+    // :hover 違反が無い PWA アプリは profile: "pwa" で合格する
+    const okPwa = createFixture({
+      "src/app.css": ":root { --bg: #ffffff; }\n@media (hover: hover) { a:hover { color: #000000; } }\n",
+      "src/App.tsx": 'export const App = () => <div className="bg-[#fff]" style={{ color: "#000" }} />;\n',
+    });
+    const okPwaCli = runLintCli({ TARGET_DIR: "src", REPO_ROOT: okPwa, UI_PROFILE: "pwa" });
+    assert.equal(okPwaCli.status, 0);
+    assert.match(okPwaCli.stdout, /\(1 files\)/);
+  });
 });

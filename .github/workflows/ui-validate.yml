@@ -3,6 +3,10 @@ name: UI Design Standard Validate (Reusable)
 on:
   workflow_call:
     inputs:
+      profile:
+        description: '検証プロファイル（"nuage": デザインシステム + :hover ガード、"pwa": :hover ガードのみ）'
+        type: string
+        default: "nuage"
       target-dir:
         description: "UI 検証対象のディレクトリ（例: frontend または .）"
         type: string
@@ -64,6 +68,7 @@ jobs:
 
       - name: Run UI validation
         env:
+          UI_PROFILE: ${{ inputs.profile }}
           TARGET_DIR: ${{ inputs.target-dir }}
           ENTRY_CSS: ${{ inputs.entry-css }}
           EXCLUDE: ${{ inputs.exclude }}
