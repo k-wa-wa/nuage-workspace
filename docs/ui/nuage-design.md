@@ -1,13 +1,15 @@
 # Nuage UI 設計標準・デザインシステム原則
 
-本ドキュメントは、Nuage エコシステム（`nuage-autopilot4`, `nuage-monitoring-stack`, `pechka` 等）において提供される Web UI および PWA の設計哲学、デザイントークン体系、実装ガイダンス、および品質担保のためのガードレールを定義する。
+本ドキュメントは、Nuage エコシステム（`nuage-ui`, `nuage-monitoring-stack`, `pechka` 等）において提供される Web UI および PWA について、Nuage スタック固有のデザインシステム原則、デザイントークン体系、コンポーネント設計原則、および品質担保のガードレールを定義する。
+
+すべての Nuage UI は、PWA・モバイル操作感およびブラウザ基盤ガードレールの土台として [pwa-design.md](pwa-design.md) に準拠する前提とする。操作感の物理モデル・`:hover` 残留防止・タップハイライト／フォーカス抑止・長押し選択防止・iOS Safari／ビューポート対策の詳細は [pwa-design.md](pwa-design.md) を参照すること。
 
 ---
 
 ## 1. デザイン哲学（北極星）
 
 - **「ミニマルで高密度な開発者コックピット × 洗練された触覚フィードバック（Liquid / Fluid）」**
-- 派手な装飾や不要なグラデーションに頼らず、美しいタイポグラフィ、正確な余白、そして押した瞬間の心地よい物理フィードバック（弾性スプリング）で語るクラフトマンシップを追求する。
+- 派手な装飾や不要なグラデーションに頼らず、美しいタイポグラフィ、正確な余白、そして押した瞬間の心地よい物理フィードバック（弾性スプリング。詳細は [pwa-design.md](pwa-design.md)）で語るクラフトマンシップを追求する。
 - スマホ（片手操作・スキマ時間での瞬時把握）とデスクトップ（一発俯瞰・集中操作）の双方で摩擦のない体験を提供する。
 - 各プロダクトを横断したときに、単一の調和した OS／コックピットを操作している一貫性を保つ。
 
@@ -40,7 +42,7 @@ Nuage の UI は**ダークテーマ専用**とし、ライトモードは原則
 
 ### 2.2. スペーシング（4px / 8px グリッドシステム）
 
-余白（padding, margin, gap）は 4px / 8px の倍数に厳格に統一する。変則的な数値（5px, 7px, 13px 等）は原則許容しない。
+余白（`padding`, `margin`, `gap`）は 4px / 8px の倍数に厳格に統一する。変則的な数値（5px, 7px, 13px 等）は原則許容しない。
 
 - `4px`: 極小（バッジ内部、アイコンとテキストの隙間）
 - `8px`: 小（カード内要素間、チップ間隔、ボタン内パディング）
@@ -69,7 +71,7 @@ Nuage の UI は**ダークテーマ専用**とし、ライトモードは原則
 
 ### 2.5. モーション・触覚トークン（iOS Fluid Interaction）
 
-ボタンやインタラクティブ要素の押し心地を統一するため、イージングと持続時間をトークン化する。
+[pwa-design.md](pwa-design.md) の操作感原則に対応し、ボタンやインタラクティブ要素の押し心地を統一するため以下のトークンを定義する。
 
 - **イージング**:
   - `--ease-spring`: 指を離したときの弾むスプリング復帰（`cubic-bezier(0.34, 1.56, 0.64, 1)`）
@@ -85,6 +87,8 @@ Nuage の UI は**ダークテーマ専用**とし、ライトモードは原則
 
 ```css
 :root {
+  color-scheme: dark;
+
   /* ベースカラー（ダークテーマ専用） */
   --bg: #191816;
   --fg: #e8e4dc;
@@ -146,28 +150,22 @@ Nuage の UI は**ダークテーマ専用**とし、ライトモードは原則
 
 ### 機械検証（`ui-validate.yml`）とレビュー確認の役割分担
 
-`.css` の生カラー・`:hover` および TSX / JSX の `style={{ ... }}` / Tailwind 任意値の生カラーは、共通 Reusable Workflow の [ui-validate.yml](../.github/workflows/ui-validate.yml)（実装: [.github/workflows/validate/ui/](../.github/workflows/validate/ui/)）で機械検証する（各ルールの背景とオプトアウト方法は [stylelint.config.mjs](../.github/workflows/validate/ui/stylelint.config.mjs) および [check-tsx-colors.mjs](../.github/workflows/validate/ui/check-tsx-colors.mjs) を参照）。
+Nuage UI では共通 Reusable Workflow の [ui-validate.yml](../../.github/workflows/ui-validate.yml)（実装: [.github/workflows/validate/ui/](../../.github/workflows/validate/ui/)）を `profile: "nuage"`（既定値）で実行する。各ルールの背景とオプトアウト方法は [stylelint.config.mjs](../../.github/workflows/validate/ui/stylelint.config.mjs) および [check-tsx-colors.mjs](../../.github/workflows/validate/ui/check-tsx-colors.mjs) を参照する。
 
-その他（エントリ CSS 基盤のトークン・ガードレール、`<style>{...}</style>` ブロック、JS 設定オブジェクト内の色リテラル、4px / 8px グリッドや定性的なデザイン原則）は、本ドキュメントのガイドラインとして AI レビューおよびコードレビューで確認する。
+- **機械検証（`profile: "nuage"`）**:
+  - `.css` の生カラー禁止（`color-no-hex`, `color-named`, `function-disallowed-list`）および `:hover` ガード（`defensive-css/no-accidental-hover`）。`entry-css` 指定時は同ファイルのみ `:root` トークン定義のため色ルールを除外する（`:hover` ガードは維持）。
+  - TSX / JSX の `style={{ ... }}` インラインスタイルおよび Tailwind 任意値の生カラー禁止（`check-tsx-colors.mjs`）。
+- **レビュー確認**:
+  - エントリ CSS 基盤のトークン・ガードレール、`<style>{...}</style>` ブロック、JS 設定オブジェクト内の色リテラル、4px / 8px グリッドや定性的なデザイン原則、[pwa-design.md](pwa-design.md) のモバイル／PWA 対策は AI レビューおよびコードレビューで確認する。
 
-統一感を損なわないための厳格な制約：
+統一感を損なわないための Nuage 固有の制約（PWA 共通のガードレールは [pwa-design.md](pwa-design.md) を参照）：
 
 1. **生の値（Magic Values）の直書き禁止**:
    - `style={{ ... }}`・Tailwind 任意値・CSS・`<style>{...}</style>` ブロック・UI 描画用の JS 設定値に生カラーコード（`#161b22`, `rgba(...)`, 名前付きカラー等）を直書きしない。必ずセマンティックトークンを経由する（`.css` および TSX/JSX の `style={{}}` / Tailwind 任意値は `ui-validate.yml` で機械検証）。
    - ダークテーマ専用のため、生ホワイト（`#fff`）や生ブラック（`#000`）の直書きを避け、必ずセマンティック変数（`--fg`, `--bg`, `--card` 等）を使用する。
    - PWA の `themeColor` / `manifest` 等のメタデータや外部 3D ライブラリ属性など正当な例外は、コード上の意図をコメントで明記する（TSX/JSX のインライン・Tailwind 任意値における例外は `nuage-ui-ignore-color`、CSS における例外は `/* stylelint-disable-next-line <rule> */` を使う）。
-2. **ブラウザ標準の青枠・ハイライトの排除**:
-   - モバイル WebKit のタップハイライト（`-webkit-tap-highlight-color: transparent`）を全称セレクタまたは主要操作要素に徹底する。
-   - タップ時・マウスクリック時の青枠（`:focus:not(:focus-visible)`）を抑止し、キーボード操作時（`:focus-visible`）のみ視認性・アクセシビリティを保つ。
-   - モーダルオープン時の自動フォーカスによる青枠（× ボタンのアウトライン等）を許容しない。
-3. **モバイルでの `:hover` 残留の禁止**:
-   - ホバースタイル（色の変化や `transform`）は必ず `@media (hover: hover)` でラップし、タッチデバイスでタップ後にホバー状態が画面上に残らないようにする（`.css` は `ui-validate.yml` で機械検証、`<style>{...}</style>` ブロックはレビューで確認）。
-4. **長押しテキスト選択の誤発火禁止**:
-   - ボタンやインタラクティブ要素には `user-select: none;` と `touch-action: manipulation;` を適用し、連打や長押しで不要なテキスト選択枠を出さない。
-5. **過剰な装飾の排除**:
+2. **過剰な装飾の排除**:
    - 目的のないアニメーション、過度なグラデーション、意味のないドロップシャドウを避け、情報の視認性と読みやすさを最優先とする。
-6. **iOS Safari フォーム自動ズームの防止**:
-   - モバイル幅（`@media (max-width: 768px)`）での入力要素（`input`, `textarea`, `select`）は `font-size: 16px` 以上を維持する。16px 未満を指定すると iOS Safari がフォーカス時に画面を自動拡大し、レイアウトが崩れるため。
 
 ---
 

@@ -6,7 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import stylelint from "stylelint";
-import { buildStylelintConfig } from "./stylelint.config.mjs";
+import { buildStylelintConfig, resolveProfile } from "./stylelint.config.mjs";
 import { collectUiFiles, parseList, scanTsxColors, toPosix } from "./check-tsx-colors.mjs";
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +20,9 @@ export async function runUiLint({
   repoRoot = process.env.REPO_ROOT || "",
   entryCss = process.env.ENTRY_CSS || "",
   excludes = parseList(process.env.EXCLUDE),
+  profile = process.env.UI_PROFILE ?? "",
 } = {}) {
+  const resolvedProfile = resolveProfile(profile);
   const base = path.resolve(repoRoot || process.cwd());
   if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) throw new Error(`Repository root '${repoRoot}' does not exist.`);
   const targetCand = path.resolve(base, targetDir);
@@ -38,7 +40,7 @@ export async function runUiLint({
     if (!isWithin(entryReal, boundary)) throw new Error(`Entry CSS file '${entryCss}' escapes repository root.`);
   }
 
-  const config = buildStylelintConfig({ cwd: root, entryFile: entryReal, excludes, useIgnoreFiles: false });
+  const config = buildStylelintConfig({ cwd: root, entryFile: entryReal, excludes, useIgnoreFiles: false, profile: resolvedProfile });
   const { cssFiles, tsxFiles } = collectUiFiles(root, excludes);
   const allCss = [...new Set([...cssFiles.map((f) => fs.realpathSync(f)), ...(entryReal ? [entryReal] : [])])].sort();
   const toRel = (f) => toPosix(path.relative(root, f)) || path.basename(f);
@@ -55,11 +57,14 @@ export async function runUiLint({
       }
     }
   }
-  for (const f of tsxFiles) {
-    for (const v of scanTsxColors(fs.readFileSync(f, "utf8"), toRel(f))) violations.push({ ...v, rule: "nuage-ui/no-raw-color" });
+  const checkedTsxCount = resolvedProfile === "nuage" ? tsxFiles.length : 0;
+  if (resolvedProfile === "nuage") {
+    for (const f of tsxFiles) {
+      for (const v of scanTsxColors(fs.readFileSync(f, "utf8"), toRel(f))) violations.push({ ...v, rule: "nuage-ui/no-raw-color" });
+    }
   }
   violations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column || a.rule.localeCompare(b.rule));
-  return { checkedFiles: allCss.length + tsxFiles.length, violations };
+  return { checkedFiles: allCss.length + checkedTsxCount, violations };
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

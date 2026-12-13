@@ -10,7 +10,7 @@
 | :-- | :-- |
 | `docker-build-push.yml` | Docker イメージのビルド、Trivy 脆弱性スキャン（合格時のみ GHCR へ push）、PR プレビューコメント投稿 |
 | `k8s-validate.yml` | Kustomize ビルド、`yamllint` / `kubeconform` / `pluto` 検証、Conftest（Rego）による k8s 標準ポリシー検査 |
-| `ui-validate.yml` | Stylelint と軽量チェッカによる Nuage UI 基本ルール（CSS の生カラー禁止・`:hover` ガード、TSX/JSX の `style={{}}` / Tailwind 任意値の生カラー禁止）検査 |
+| `ui-validate.yml` | Stylelint と軽量チェッカによる UI 基本ルール検査（`profile: "nuage"` で CSS/TSX の生カラー禁止・`:hover` ガード、`profile: "pwa"` で `:hover` ガードのみ） |
 | `ci.yml` | このリポジトリ内の Rego ポリシーテスト、UI lint テスト、`shellcheck`、ワークフロー YAML の lint（他リポジトリからは呼ばない） |
 
 ## 使い方
@@ -101,23 +101,35 @@ fi
 
 ### `ui-validate.yml`
 
-`target-dir` 配下の `.css` / `.tsx` / `.jsx`（既定で `*.test.*`, `*.spec.*`, `*.stories.*`, `*.config.*`, `*.d.ts`, `e2e/`, `mocks/`, `public/`, `.storybook/`, `tests/`, `node_modules/`, `.next/`, `dist/` 等を除外）を対象に、以下を自動検証する。
+`target-dir` 配下の `.css` / `.tsx` / `.jsx`（既定で `*.test.*`, `*.spec.*`, `*.stories.*`, `*.config.*`, `*.d.ts`, `e2e/`, `mocks/`, `public/`, `.storybook/`, `tests/`, `node_modules/`, `.next/`, `dist/` 等を除外）を対象に、`profile` に応じた自動検証を行う。
 
-- **CSS**: 生カラー直書き禁止（`color-no-hex`, `color-named`, `function-disallowed-list`）と `:hover` ガード（`defensive-css/no-accidental-hover` により `@media (hover: ...)` 外の `:hover` を検出。`@media (hover: none)` の除外等の条件精査は [docs/ui-design.md](../../docs/ui-design.md) に基づきレビューで確認する）。`entry-css` を指定した場合は、そのファイルのみ `:root` トークン定義のため色ルールを除外する（`:hover` ガードは有効）。
-- **TSX / JSX**: `style={{ ... }}` インラインスタイル内の生カラー（`#hex`, `rgb(`, `rgba(`, `hsl(`, `hsla(`）および Tailwind 任意値カラークラス（`bg-[#...]` 等）の禁止。
+- **`profile: "nuage"`（既定値）**:
+  - **CSS**: 生カラー直書き禁止（`color-no-hex`, `color-named`, `function-disallowed-list`）と `:hover` ガード（`defensive-css/no-accidental-hover` により `@media (hover: ...)` 外の `:hover` を検出。`@media (hover: none)` の除外等の条件精査は [docs/ui/pwa-design.md](../../docs/ui/pwa-design.md) に基づきレビューで確認する）。`entry-css` を指定した場合は、そのファイルのみ `:root` トークン定義のため色ルールを除外する（`:hover` ガードは有効）。
+  - **TSX / JSX**: `style={{ ... }}` インラインスタイル内の生カラー（`#hex`, `rgb(`, `rgba(`, `hsl(`, `hsla(`）および Tailwind 任意値カラークラス（`bg-[#...]` 等）の禁止。
+- **`profile: "pwa"`**:
+  - **CSS**: `:hover` ガード（`defensive-css/no-accidental-hover`）のみ実行し、生カラー禁止ルールは無効化する（`entry-css` 指定時も同ファイルに対する `:hover` ガードは維持する）。
+  - **TSX / JSX**: 走査・生カラー検査は実行しない。
 
-※ `<style>{...}</style>` ブロック・JS 設定オブジェクト・エントリ CSS 基盤ガードレール・定性デザイン原則は [docs/ui-design.md](../../docs/ui-design.md) に基づきレビューで確認する。
+※ `<style>{...}</style>` ブロック・JS 設定オブジェクト・エントリ CSS 基盤ガードレール・定性デザイン原則は [docs/ui/pwa-design.md](../../docs/ui/pwa-design.md) および [docs/ui/nuage-design.md](../../docs/ui/nuage-design.md) に基づきレビューで確認する。
 
 ```yaml
 permissions:
   contents: read
 
 jobs:
+  # Nuage デザインシステム準拠（profile 省略時は "nuage"）
   validate-ui:
     uses: k-wa-wa/nuage-workspace/.github/workflows/ui-validate.yml@master
     with:
       target-dir: "frontend"
       entry-css: "app/globals.css"
+
+  # Nuage 非依存の独立 PWA アプリ向け（:hover ガードのみ）
+  validate-pwa:
+    uses: k-wa-wa/nuage-workspace/.github/workflows/ui-validate.yml@master
+    with:
+      profile: "pwa"
+      target-dir: "src"
 ```
 
 既存リポジトリへ段階導入する場合は `fail-on-policy: false` や `exclude`、例外コメント（CSS は `/* stylelint-disable-next-line <rule> */`、TSX/JSX は行末・直前行の `nuage-ui-ignore-color`）を併用する。
@@ -136,7 +148,7 @@ jobs:
 
 #### ローカル実行
 
-動作要件として **Node.js 22.5 以上**（`fs.globSync` / `path.matchesGlob` 対応）が必要である。手元に `nuage-workspace` がある場合は直接参照し、無い場合は `master` から一時取得する。
+動作要件として **Node.js 22.5 以上**（`fs.globSync` / `path.matchesGlob` 対応）が必要である。手元に `nuage-workspace` がある場合は直接参照し、無い場合は `master` から一時取得する。`profile` を切り替える場合は `UI_PROFILE` 環境変数（`"nuage"` または `"pwa"`、未指定時は `"nuage"`）を指定する。
 
 ```bash
 UI_DIR="${HOME}/ghq/github.com/k-wa-wa/nuage-workspace/.github/workflows/validate/ui"
@@ -149,8 +161,16 @@ if [ ! -d "${UI_DIR}" ]; then
 fi
 [ -d "${UI_DIR}/node_modules" ] || npm ci --prefix "$UI_DIR"
 
+# Nuage プロファイル（UI_PROFILE 省略時の既定）
 (
   export REPO_ROOT="$PWD" TARGET_DIR="frontend" ENTRY_CSS="app/globals.css"
+  cd -- "$UI_DIR"
+  node ./lint.mjs
+)
+
+# 独立 PWA プロファイル（:hover ガードのみ）
+(
+  export REPO_ROOT="$PWD" TARGET_DIR="src" UI_PROFILE="pwa"
   cd -- "$UI_DIR"
   node ./lint.mjs
 )
