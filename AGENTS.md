@@ -95,3 +95,13 @@ NixOS に効く変更 (nuage-cluster の `nix/`、flake input のリポジトリ
 - **Go バックエンド**: Go バックエンドの新規作成・改修を行うときは、[docs/backend-architecture.md](docs/backend-architecture.md) の標準に従う。
 - **Web UI / PWA**: PWA・モバイル操作感の設計・実装を行うときは [docs/ui/pwa-design.md](docs/ui/pwa-design.md) に従う。Nuage スタックに載せる UI はそれに加えて [docs/ui/nuage-design.md](docs/ui/nuage-design.md) の標準に従う。
 - **サーバー間認証**: サービス間の認証・認可および SPIRE/SPIFFE の設計・実装を行うときは、[docs/service-auth.md](docs/service-auth.md) の標準に従う。
+
+---
+
+## 8. 文書の置き場所
+
+- `AGENTS.md` に検証コマンド・禁止事項・参照先、README に概要と起動方法、`SKILL.md` に作業手順を書く。
+- 機械的に判定できる規則は検査に移し、エラーに理由と修正方法を示す。設計標準や `AGENTS.md` からは検査に移せた規則だけを削る。意味の判断が必要な規則は `AGENTS.md` に一行で残す。
+- 落とし穴や実装上の理由は該当コードの横にコメントで残す。変更の経緯はコミットメッセージに書く。
+- 採用した重要な判断は設計標準に、検討の経緯は `docs/explorations/YYYY-MM-DD-<slug>/` に残す。検討の README 冒頭に状態と検討開始日を書く。作業記録は `docs/operations/YYYY-MM-DD-*.md` に置く。
+- 現行構成は定義元を参照するか、定義元から生成して CI で差分を検査する。図にはいつ時点の構成かを添え、機器台帳などの資料は Markdown で残す。
