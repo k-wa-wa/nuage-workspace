@@ -13,7 +13,7 @@ Terraform（GitHub Provider）は環境変数 `GITHUB_TOKEN` を自動参照す�
 作業開始時に `gh` で Web ログインを行う。ブラウザが開き、Touch ID / パスキー等で認証する。
 
 ```bash
-gh auth login --web -s repo
+printf '%s\n' "$GITHUB_TOKEN" | gh auth login --with-token --git-protocol https
 ```
 
 ### 2. 計画・適用の実行
