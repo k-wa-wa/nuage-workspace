@@ -175,3 +175,59 @@ resource "github_repository_collaborators" "atelier_memory" {
     username = "bot-wa-wa"
   }
 }
+
+#####
+
+import {
+  id = "etoki"
+  to = module.etoki.github_repository.repository
+}
+module "etoki" {
+  source = "./modules/repo"
+  repository_config = {
+    name        = "etoki"
+    description = ""
+  }
+}
+
+#####
+
+import {
+  id = "nuage-ui"
+  to = module.nuage_ui.github_repository.repository
+}
+module "nuage_ui" {
+  source = "./modules/repo"
+  repository_config = {
+    name        = "nuage-ui"
+    description = ""
+  }
+}
+
+#####
+
+import {
+  id = "vertfx"
+  to = module.vertfx.github_repository.repository
+}
+module "vertfx" {
+  source = "./modules/repo"
+  repository_config = {
+    name        = "vertfx"
+    description = ""
+  }
+}
+
+#####
+
+import {
+  id = "nuage-device-farm"
+  to = module.nuage_device_farm.github_repository.repository
+}
+module "nuage_device_farm" {
+  source = "./modules/repo"
+  repository_config = {
+    name        = "nuage-device-farm"
+    description = ""
+  }
+}
