@@ -21,23 +21,23 @@
 
 ### 2.1. カラーパレット（セマンティック定義）
 
-Nuage の UI は**ダークテーマを既定**とし、開発者・管理者向けの画面はダークテーマだけで設計する。
+配色は**全アプリで共通**とし、アプリごとに別の色を作らない。色を足す・変えるときは `@nuage/ui` で行う。
 
-友人や家族など、開発者以外が使うアプリは、`@nuage/ui` の配色 `green` を選んでよい（`<html data-nuage-theme="green">`）。端末の明暗の設定に合わせ、文字と押す部品を大きくする。値は `@nuage/ui` の `src/styles/tokens.css` を正とする。アプリごとに独自の配色は作らず、必要なら `@nuage/ui` に足す。
+既定は**ダークテーマ**である。端末の明暗に合わせたいアプリは `<html data-nuage-theme="auto">` を付ける。明るい画面も色相は同じで、明るさだけが違う。値は `@nuage/ui` の `src/styles/tokens.css` にある。
 
-以下は既定の配色である。
+以下はダークテーマの値である。
 
 - **ベースカラー**:
   - `--bg`: アプリケーション全体の背景色（`#191816`）
   - `--fg`: 基本テキスト色（`#e8e4dc`）
   - `--card`: カード・パネル背景色（`#211f1c`）
-  - `--line`: 境界線（ボーダー）色（`#2f2d29`）
-  - `--muted`: 補助テキスト・不活性要素色（`#98928a`）
+  - `--line`: 境界線（ボーダー）色（`#34312c`）
+  - `--muted`: 補助テキスト・不活性要素色（`#a39c92`）
 - **セマンティック・状態カラー**:
-  - `--accent`: 主アクション・フォーカス・リンク色（`#60a5fa`）
-  - `--warn`: エラー・警告・障害色（`#e0a08a`）
-  - `--success`: 完了・成功インジケータ色（`#10b981`）
-  - `--blocked`: 保留・待機インジケータ色（`#f59e0b`）
+  - `--accent`: 主アクション・フォーカス・リンク色（`#e0a070`）
+  - `--warn`: エラー・警告・障害色（`#ee8a80`）
+  - `--success`: 完了・成功インジケータ色（`#7fbf8e`）
+  - `--blocked`: 保留・待機インジケータ色（`#dcbf62`）
 - **半透明（Alpha）パターンの基準階層**:
   透過率の直書き（`rgba`）による乱立を防ぐため、以下の 3 段階に集約してトークン化・適用する。
   - **弱（Subtle ~8%）**: バッジ・カード背景、不活性チップ
@@ -93,39 +93,39 @@ Nuage の UI は**ダークテーマを既定**とし、開発者・管理者向
 :root {
   color-scheme: dark;
 
-  /* ベースカラー（ダークテーマ専用） */
+  /* ベースカラー */
   --bg: #191816;
   --fg: #e8e4dc;
   --card: #211f1c;
-  --line: #2f2d29;
-  --muted: #98928a;
+  --line: #34312c;
+  --muted: #a39c92;
 
   /* セマンティック・状態カラー */
-  --accent: #60a5fa;
-  --warn: #e0a08a;
-  --success: #10b981;
-  --blocked: #f59e0b;
+  --accent: #e0a070;
+  --warn: #ee8a80;
+  --success: #7fbf8e;
+  --blocked: #dcbf62;
 
   /* 半透明（Alpha）パターントークン（弱 ~8%, 中 ~16%, 強 ~25%） */
-  --accent-subtle: rgba(96, 165, 250, 0.08);
-  --accent-emphasis: rgba(96, 165, 250, 0.16);
-  --accent-border: rgba(96, 165, 250, 0.25);
+  --accent-subtle: rgba(224, 160, 112, 0.08);
+  --accent-emphasis: rgba(224, 160, 112, 0.16);
+  --accent-border: rgba(224, 160, 112, 0.25);
 
-  --warn-subtle: rgba(224, 160, 138, 0.08);
-  --warn-emphasis: rgba(224, 160, 138, 0.16);
-  --warn-border: rgba(224, 160, 138, 0.25);
+  --warn-subtle: rgba(238, 138, 128, 0.08);
+  --warn-emphasis: rgba(238, 138, 128, 0.16);
+  --warn-border: rgba(238, 138, 128, 0.25);
 
-  --muted-subtle: rgba(152, 146, 138, 0.08);
-  --muted-emphasis: rgba(152, 146, 138, 0.16);
-  --muted-border: rgba(152, 146, 138, 0.25);
+  --muted-subtle: rgba(163, 156, 146, 0.08);
+  --muted-emphasis: rgba(163, 156, 146, 0.16);
+  --muted-border: rgba(163, 156, 146, 0.25);
 
-  --success-subtle: rgba(16, 185, 129, 0.08);
-  --success-emphasis: rgba(16, 185, 129, 0.16);
-  --success-border: rgba(16, 185, 129, 0.25);
+  --success-subtle: rgba(127, 191, 142, 0.08);
+  --success-emphasis: rgba(127, 191, 142, 0.16);
+  --success-border: rgba(127, 191, 142, 0.25);
 
-  --blocked-subtle: rgba(245, 158, 11, 0.08);
-  --blocked-emphasis: rgba(245, 158, 11, 0.16);
-  --blocked-border: rgba(245, 158, 11, 0.25);
+  --blocked-subtle: rgba(220, 191, 98, 0.08);
+  --blocked-emphasis: rgba(220, 191, 98, 0.16);
+  --blocked-border: rgba(220, 191, 98, 0.25);
 
   /* タイポグラフィ */
   --font-sans:
